@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
+import '../utils/unit_converter.dart';
 import '../../models/pantry_item.dart';
 import '../../models/recipe.dart';
 import '../../models/ingredient.dart';
@@ -25,11 +26,17 @@ class SupabaseService {
   String? get currentUserId => isLiveSupabase ? _client?.auth.currentUser?.id : _demoUserId;
   String? get currentUserEmail => isLiveSupabase ? _client?.auth.currentUser?.email : _demoEmail;
 
-  Future<void> initialize({String? customUrl, String? customKey}) async {
+  Future<void> initialize({
+    String? customUrl,
+    String? customKey,
+    bool forceMock = false,
+  }) async {
     final url = customUrl ?? AppConstants.supabaseUrl;
     final anonKey = customKey ?? AppConstants.supabaseAnonKey;
 
-    if (url.contains('your-project') || anonKey.contains('your-anon-key')) {
+    if (forceMock ||
+        url.contains('your-project') ||
+        anonKey.contains('your-anon-key')) {
       debugPrint('[SupabaseService] Using Mock / Offline Demo Mode.');
       _initMockData();
       return;
@@ -260,6 +267,21 @@ class SupabaseService {
     }
   }
 
+  @visibleForTesting
+  void resetMockForTesting({bool signedIn = true}) {
+    _client = null;
+    _isInitialized = false;
+    _mockPantry.clear();
+    _mockRecipes.clear();
+    if (signedIn) {
+      _demoUserId = 'demo-user-123';
+      _demoEmail = 'chef@cook-ed.app';
+    } else {
+      _demoUserId = null;
+      _demoEmail = null;
+    }
+  }
+
   // --- Meal Confirmation & Atomic Stock Deduction ---
   Future<Map<String, dynamic>> deductPantryStock({
     required String recipeTitle,
@@ -267,9 +289,14 @@ class SupabaseService {
     required int servings,
     required List<Map<String, dynamic>> items,
   }) async {
+    final userId = currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Unauthorized: Sign-in required to deduct pantry stock.');
+    }
+
     if (isLiveSupabase) {
       final res = await _client!.rpc('deduct_pantry_stock', params: {
-        'p_user_id': currentUserId,
+        'p_user_id': userId,
         'p_recipe_id': recipeId,
         'p_recipe_title': recipeTitle,
         'p_servings': servings,
@@ -277,29 +304,69 @@ class SupabaseService {
       });
       return Map<String, dynamic>.from(res);
     } else {
-      // Local Mock atomic transaction
+      // Local Mock atomic transaction with unit conversion
       int deductedCount = 0;
+      final List<Map<String, dynamic>> details = [];
+
       for (final item in items) {
-        final name = (item['name']?.toString() ?? '').toLowerCase().trim();
+        final rawName = item['name']?.toString() ?? '';
+        final name = rawName.toLowerCase().trim();
         final amount = (item['amount'] is num) ? (item['amount'] as num).toDouble() : 0.0;
+        final unit = (item['unit']?.toString() ?? 'pcs').trim();
         if (name.isEmpty || amount <= 0) continue;
 
-        final matchIndex = _mockPantry.indexWhere((p) =>
-            p.normalizedName == name ||
-            name.contains(p.normalizedName) ||
-            p.normalizedName.contains(name));
+        final exactIndex = _mockPantry.indexWhere((p) => p.normalizedName == name);
+        final matchIndex = exactIndex != -1
+            ? exactIndex
+            : _mockPantry.indexWhere((p) =>
+                name.contains(p.normalizedName) ||
+                p.normalizedName.contains(name));
 
         if (matchIndex != -1) {
           final existing = _mockPantry[matchIndex];
-          final newQty = (existing.quantity - amount).clamp(0.0, double.infinity);
+          final convertedAmount = UnitConverter.convert(amount, unit, existing.unit);
+          if (convertedAmount == null) {
+            details.add({
+              'item_name': rawName,
+              'pantry_id': existing.id,
+              'previous_quantity': existing.quantity,
+              'requested_amount': amount,
+              'requested_unit': unit,
+              'unit': existing.unit,
+              'status': 'unit_mismatch',
+            });
+            continue;
+          }
+
+          final newQty = UnitConverter.roundQuantity(
+            (existing.quantity - convertedAmount).clamp(0.0, double.infinity),
+          );
           _mockPantry[matchIndex] = existing.copyWith(quantity: newQty);
           deductedCount++;
+          details.add({
+            'item_name': rawName,
+            'pantry_id': existing.id,
+            'previous_quantity': existing.quantity,
+            'deducted_amount': UnitConverter.roundQuantity(convertedAmount),
+            'requested_amount': amount,
+            'requested_unit': unit,
+            'remaining_quantity': newQty,
+            'unit': existing.unit,
+            'status': 'deducted',
+          });
+        } else {
+          details.add({
+            'item_name': rawName,
+            'deducted_amount': amount,
+            'requested_unit': unit,
+            'status': 'not_found',
+          });
         }
       }
       return {
         'success': true,
         'deducted_items_count': deductedCount,
-        'details': 'Deducted $deductedCount items from virtual pantry.'
+        'details': details,
       };
     }
   }

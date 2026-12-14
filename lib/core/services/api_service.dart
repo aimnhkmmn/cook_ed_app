@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
+import '../utils/unit_converter.dart';
 import '../../models/recipe.dart';
 import '../../models/ingredient.dart';
 import '../../models/cooking_step.dart';
@@ -131,12 +132,23 @@ class ApiService {
         );
       } else {
         final pQty = match.quantity;
-        final diff = double.parse((pQty - scaledAmount).toStringAsFixed(1));
+        final convertedPantry = UnitConverter.convert(
+          pQty,
+          match.unit,
+          ing.unit,
+        );
+        final isUnitMismatch = convertedPantry == null;
+        final effectivePantry = convertedPantry ?? 0.0;
+        final diff = double.parse(
+          (effectivePantry - scaledAmount).toStringAsFixed(2),
+        );
 
         StockBadgeType badge;
-        if (pQty >= scaledAmount) {
+        if (isUnitMismatch) {
+          badge = StockBadgeType.insufficient; // ! cannot auto-convert units
+        } else if (effectivePantry >= scaledAmount) {
           badge = StockBadgeType.adequate; // \u2713
-        } else if (pQty > 0) {
+        } else if (effectivePantry > 0) {
           badge = StockBadgeType.insufficient; // !
         } else {
           badge = StockBadgeType.missing; // \u00d7
@@ -151,6 +163,7 @@ class ApiService {
             pantryUnit: match.unit,
             badgeType: badge,
             difference: diff,
+            isUnitMismatch: isUnitMismatch,
           ),
         );
       }
