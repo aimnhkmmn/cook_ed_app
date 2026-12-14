@@ -72,3 +72,16 @@ class StockCheckResponse(BaseModel):
     target_servings: int
     all_adequate: bool
     scaled_ingredients: List[ScaledIngredient]
+
+# --- Meal Confirmation & Deduction ---
+class DeductionItemRequest(BaseModel):
+    name: str
+    amount: float
+    unit: str
+
+class MealConfirmRequest(BaseModel):
+    user_id: str
+    recipe_id: Optional[str] = None
+    recipe_title: str
+    servings_cooked: int
+    items: List[DeductionItemRequest]

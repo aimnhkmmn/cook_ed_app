@@ -1,7 +1,7 @@
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import recipe_router, receipt_router
+from app.routers import recipe_router, receipt_router, stock_router
 from app.config import settings
 
 # Configure logging
@@ -29,6 +29,7 @@ app.add_middleware(
 # Include routers
 app.include_router(recipe_router.router)
 app.include_router(receipt_router.router)
+app.include_router(stock_router.router)
 
 @app.get("/")
 async def root():

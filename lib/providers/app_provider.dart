@@ -13,12 +13,8 @@ import '../models/stock_status.dart';
 import '../models/receipt_item.dart';
 
 class AppProvider extends ChangeNotifier {
-  final SupabaseService _supabase;
-  final ApiService _api;
-
-  AppProvider({SupabaseService? supabase, ApiService? api})
-      : _supabase = supabase ?? SupabaseService(),
-        _api = api ?? ApiService();
+  final SupabaseService _supabase = SupabaseService();
+  final ApiService _api = ApiService();
 
   StreamSubscription<AuthState>? _authSub;
 
@@ -493,13 +489,6 @@ class AppProvider extends ChangeNotifier {
       return {'success': false, 'message': 'No recipe selected'};
     }
 
-    if (!isSignedIn) {
-      return {
-        'success': false,
-        'message': 'Sign-in required to confirm a meal and deduct pantry stock.',
-      };
-    }
-
     _setLoading(true);
     try {
       final defaultServings =
@@ -508,7 +497,7 @@ class AppProvider extends ChangeNotifier {
       final deductionItems = targetRecipe.ingredients.map((ing) {
         return {
           'name': ing.name,
-          'amount': double.parse((ing.amount * scaleFactor).toStringAsFixed(2)),
+          'amount': double.parse((ing.amount * scaleFactor).toStringAsFixed(1)),
           'unit': ing.unit,
         };
       }).toList();

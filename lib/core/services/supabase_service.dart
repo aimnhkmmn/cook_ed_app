@@ -639,21 +639,6 @@ class SupabaseService {
     }
   }
 
-  @visibleForTesting
-  void resetMockForTesting({bool signedIn = true}) {
-    _client = null;
-    _isInitialized = false;
-    _mockPantry.clear();
-    _mockRecipes.clear();
-    if (signedIn) {
-      _demoUserId = 'demo-user-123';
-      _demoEmail = 'chef@cook-ed.app';
-    } else {
-      _demoUserId = null;
-      _demoEmail = null;
-    }
-  }
-
   // --- Meal Confirmation & Atomic Stock Deduction ---
   Future<Map<String, dynamic>> deductPantryStock({
     required String recipeTitle,
@@ -661,14 +646,9 @@ class SupabaseService {
     required int servings,
     required List<Map<String, dynamic>> items,
   }) async {
-    final userId = currentUserId;
-    if (userId == null || userId.isEmpty) {
-      throw StateError('Unauthorized: Sign-in required to deduct pantry stock.');
-    }
-
     if (isLiveSupabase) {
       final res = await _client!.rpc('deduct_pantry_stock', params: {
-        'p_user_id': userId,
+        'p_user_id': currentUserId,
         'p_recipe_id': recipeId,
         'p_recipe_title': recipeTitle,
         'p_servings': servings,
@@ -677,67 +657,27 @@ class SupabaseService {
       return Map<String, dynamic>.from(res);
     } else {
       int deductedCount = 0;
-      final List<Map<String, dynamic>> details = [];
-
       for (final item in items) {
-        final rawName = item['name']?.toString() ?? '';
-        final name = rawName.toLowerCase().trim();
+        final name = (item['name']?.toString() ?? '').toLowerCase().trim();
         final amount = (item['amount'] is num) ? (item['amount'] as num).toDouble() : 0.0;
-        final unit = (item['unit']?.toString() ?? 'pcs').trim();
         if (name.isEmpty || amount <= 0) continue;
 
-        final exactIndex = _mockPantry.indexWhere((p) => p.normalizedName == name);
-        final matchIndex = exactIndex != -1
-            ? exactIndex
-            : _mockPantry.indexWhere((p) =>
-                name.contains(p.normalizedName) ||
-                p.normalizedName.contains(name));
+        final matchIndex = _mockPantry.indexWhere((p) =>
+            p.normalizedName == name ||
+            name.contains(p.normalizedName) ||
+            p.normalizedName.contains(name));
 
         if (matchIndex != -1) {
           final existing = _mockPantry[matchIndex];
-          final convertedAmount = UnitConverter.convert(amount, unit, existing.unit);
-          if (convertedAmount == null) {
-            details.add({
-              'item_name': rawName,
-              'pantry_id': existing.id,
-              'previous_quantity': existing.quantity,
-              'requested_amount': amount,
-              'requested_unit': unit,
-              'unit': existing.unit,
-              'status': 'unit_mismatch',
-            });
-            continue;
-          }
-
-          final newQty = UnitConverter.roundQuantity(
-            (existing.quantity - convertedAmount).clamp(0.0, double.infinity),
-          );
+          final newQty = (existing.quantity - amount).clamp(0.0, double.infinity);
           _mockPantry[matchIndex] = existing.copyWith(quantity: newQty);
           deductedCount++;
-          details.add({
-            'item_name': rawName,
-            'pantry_id': existing.id,
-            'previous_quantity': existing.quantity,
-            'deducted_amount': UnitConverter.roundQuantity(convertedAmount),
-            'requested_amount': amount,
-            'requested_unit': unit,
-            'remaining_quantity': newQty,
-            'unit': existing.unit,
-            'status': 'deducted',
-          });
-        } else {
-          details.add({
-            'item_name': rawName,
-            'deducted_amount': amount,
-            'requested_unit': unit,
-            'status': 'not_found',
-          });
         }
       }
       return {
         'success': true,
         'deducted_items_count': deductedCount,
-        'details': details,
+        'details': 'Deducted $deductedCount items from virtual pantry.'
       };
     }
   }

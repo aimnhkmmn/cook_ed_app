@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS public.pantry_items (
     name TEXT NOT NULL,
     normalized_name TEXT NOT NULL, -- Lowercase, trimmed for fuzzy and standard matching
     category TEXT NOT NULL DEFAULT 'Other', -- 'Produce', 'Meat & Seafood', 'Dairy & Eggs', 'Pantry & Dry Goods', 'Spices & Seasonings', 'Canned Goods', 'Other'
-    quantity NUMERIC(10, 3) NOT NULL DEFAULT 0,
+    quantity NUMERIC(10, 2) NOT NULL DEFAULT 0,
     unit TEXT NOT NULL DEFAULT 'pcs', -- 'g', 'kg', 'ml', 'l', 'pcs', 'cloves', 'tbsp', 'tsp', 'pack', etc.
     expiry_date DATE,
     receipt_scan_id TEXT, -- Reference if added via receipt OCR
@@ -106,7 +106,7 @@ USING (auth.uid() = user_id)
 WITH CHECK (auth.uid() = user_id);
 
 -- ==============================================================================
--- 5. UNIT CONVERSION HELPER & ATOMIC STORED PROCEDURE: deduct_pantry_stock
+-- 5. ATOMIC STORED PROCEDURE: deduct_pantry_stock
 -- Finalizes cooking workflow and guarantees atomic pantry synchronization.
 -- p_items is a JSONB array of objects:
 -- [
@@ -114,115 +114,6 @@ WITH CHECK (auth.uid() = user_id);
 --   {"name": "garlic", "amount": 3.0, "unit": "cloves"}
 -- ]
 -- ==============================================================================
-CREATE OR REPLACE FUNCTION public.convert_pantry_unit(
-    p_amount NUMERIC,
-    p_from_unit TEXT,
-    p_to_unit TEXT
-)
-RETURNS NUMERIC
-LANGUAGE plpgsql
-IMMUTABLE
-AS $$
-DECLARE
-    v_from TEXT := lower(trim(COALESCE(p_from_unit, '')));
-    v_to TEXT := lower(trim(COALESCE(p_to_unit, '')));
-    v_from_mass NUMERIC;
-    v_to_mass NUMERIC;
-    v_from_vol NUMERIC;
-    v_to_vol NUMERIC;
-BEGIN
-    IF p_amount IS NULL THEN
-        RETURN NULL;
-    END IF;
-
-    -- Normalize common singular/plural unit aliases
-    v_from := CASE v_from
-        WHEN 'gram' THEN 'g'
-        WHEN 'grams' THEN 'g'
-        WHEN 'kilogram' THEN 'kg'
-        WHEN 'kilograms' THEN 'kg'
-        WHEN 'liter' THEN 'l'
-        WHEN 'liters' THEN 'l'
-        WHEN 'cups' THEN 'cup'
-        WHEN 'pc' THEN 'pcs'
-        WHEN 'piece' THEN 'pcs'
-        WHEN 'pieces' THEN 'pcs'
-        WHEN 'clove' THEN 'cloves'
-        WHEN 'packs' THEN 'pack'
-        ELSE v_from
-    END;
-
-    v_to := CASE v_to
-        WHEN 'gram' THEN 'g'
-        WHEN 'grams' THEN 'g'
-        WHEN 'kilogram' THEN 'kg'
-        WHEN 'kilograms' THEN 'kg'
-        WHEN 'liter' THEN 'l'
-        WHEN 'liters' THEN 'l'
-        WHEN 'cups' THEN 'cup'
-        WHEN 'pc' THEN 'pcs'
-        WHEN 'piece' THEN 'pcs'
-        WHEN 'pieces' THEN 'pcs'
-        WHEN 'clove' THEN 'cloves'
-        WHEN 'packs' THEN 'pack'
-        ELSE v_to
-    END;
-
-    IF v_from = v_to THEN
-        RETURN p_amount;
-    END IF;
-
-    -- Mass units (base: grams)
-    v_from_mass := CASE v_from
-        WHEN 'mg' THEN 0.001
-        WHEN 'g' THEN 1.0
-        WHEN 'kg' THEN 1000.0
-        WHEN 'oz' THEN 28.3495
-        WHEN 'lb' THEN 453.592
-        WHEN 'lbs' THEN 453.592
-        ELSE NULL
-    END;
-    v_to_mass := CASE v_to
-        WHEN 'mg' THEN 0.001
-        WHEN 'g' THEN 1.0
-        WHEN 'kg' THEN 1000.0
-        WHEN 'oz' THEN 28.3495
-        WHEN 'lb' THEN 453.592
-        WHEN 'lbs' THEN 453.592
-        ELSE NULL
-    END;
-
-    IF v_from_mass IS NOT NULL AND v_to_mass IS NOT NULL THEN
-        RETURN (p_amount * v_from_mass) / v_to_mass;
-    END IF;
-
-    -- Volume units (base: ml)
-    v_from_vol := CASE v_from
-        WHEN 'ml' THEN 1.0
-        WHEN 'l' THEN 1000.0
-        WHEN 'tsp' THEN 5.0
-        WHEN 'tbsp' THEN 15.0
-        WHEN 'cup' THEN 240.0
-        ELSE NULL
-    END;
-    v_to_vol := CASE v_to
-        WHEN 'ml' THEN 1.0
-        WHEN 'l' THEN 1000.0
-        WHEN 'tsp' THEN 5.0
-        WHEN 'tbsp' THEN 15.0
-        WHEN 'cup' THEN 240.0
-        ELSE NULL
-    END;
-
-    IF v_from_vol IS NOT NULL AND v_to_vol IS NOT NULL THEN
-        RETURN (p_amount * v_from_vol) / v_to_vol;
-    END IF;
-
-    -- Incompatible units (e.g., g vs pcs)
-    RETURN NULL;
-END;
-$$;
-
 CREATE OR REPLACE FUNCTION public.deduct_pantry_stock(
     p_user_id UUID,
     p_recipe_id UUID,
@@ -233,101 +124,64 @@ CREATE OR REPLACE FUNCTION public.deduct_pantry_stock(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
 AS $$
 DECLARE
     item RECORD;
     v_item_name TEXT;
     v_norm_name TEXT;
     v_deduct_amount NUMERIC;
-    v_converted_amount NUMERIC;
     v_unit TEXT;
     v_pantry_rec RECORD;
     v_deducted_count INT := 0;
     v_results JSONB := '[]'::jsonb;
     v_new_qty NUMERIC;
 BEGIN
-    -- Reject signed-out callers and user ID mismatches
-    IF auth.uid() IS NULL THEN
-        RAISE EXCEPTION 'Unauthorized: Sign-in required to deduct pantry stock'
-            USING ERRCODE = '42501';
+    -- Verify that calling user matches p_user_id (or user is authenticated)
+    IF auth.uid() IS NOT NULL AND auth.uid() <> p_user_id THEN
+        RAISE EXCEPTION 'Unauthorized: User ID mismatch';
     END IF;
 
-    IF p_user_id IS NULL OR auth.uid() <> p_user_id THEN
-        RAISE EXCEPTION 'Unauthorized: User ID mismatch'
-            USING ERRCODE = '42501';
-    END IF;
-
-    -- Iterate deterministically by ingredient name to avoid lock-order deadlocks
-    FOR item IN
-        SELECT *
-        FROM jsonb_to_recordset(COALESCE(p_items, '[]'::jsonb)) AS x(name TEXT, amount NUMERIC, unit TEXT)
-        ORDER BY lower(trim(COALESCE(x.name, '')))
+    -- Iterate over each item to deduct
+    FOR item IN SELECT * FROM jsonb_to_recordset(p_items) AS x(name TEXT, amount NUMERIC, unit TEXT)
     LOOP
         v_item_name := item.name;
-        v_norm_name := lower(trim(COALESCE(item.name, '')));
-        v_deduct_amount := GREATEST(0, COALESCE(item.amount, 0));
+        v_norm_name := lower(trim(item.name));
+        v_deduct_amount := COALESCE(item.amount, 0);
         v_unit := COALESCE(item.unit, 'pcs');
 
-        IF v_norm_name = '' OR v_deduct_amount <= 0 THEN
-            CONTINUE;
-        END IF;
-
-        -- Lock the matched pantry row while reading & updating to prevent concurrent lost updates
+        -- Find matching pantry item (by exact normalized name or substring match for user)
         SELECT * INTO v_pantry_rec
         FROM public.pantry_items
         WHERE user_id = p_user_id
-          AND (
-              normalized_name = v_norm_name
-              OR v_norm_name ILIKE '%' || normalized_name || '%'
-              OR normalized_name ILIKE '%' || v_norm_name || '%'
-          )
-        ORDER BY (normalized_name = v_norm_name) DESC, id ASC
-        LIMIT 1
-        FOR UPDATE;
+          AND (normalized_name = v_norm_name OR v_norm_name ILIKE '%' || normalized_name || '%' OR normalized_name ILIKE '%' || v_norm_name || '%')
+        ORDER BY (normalized_name = v_norm_name) DESC
+        LIMIT 1;
 
         IF FOUND THEN
-            v_converted_amount := public.convert_pantry_unit(v_deduct_amount, v_unit, v_pantry_rec.unit);
+            -- Deduct quantity, ensuring it doesn't drop below 0
+            v_new_qty := GREATEST(0, v_pantry_rec.quantity - v_deduct_amount);
 
-            IF v_converted_amount IS NULL THEN
-                v_results := v_results || jsonb_build_object(
-                    'item_name', v_item_name,
-                    'pantry_id', v_pantry_rec.id,
-                    'previous_quantity', v_pantry_rec.quantity,
-                    'requested_amount', v_deduct_amount,
-                    'requested_unit', v_unit,
-                    'unit', v_pantry_rec.unit,
-                    'status', 'unit_mismatch'
-                );
-            ELSE
-                -- Deduct converted quantity, ensuring it doesn't drop below 0
-                v_new_qty := ROUND(GREATEST(0, v_pantry_rec.quantity - v_converted_amount), 3);
+            UPDATE public.pantry_items
+            SET quantity = v_new_qty,
+                updated_at = TIMEZONE('utc', NOW())
+            WHERE id = v_pantry_rec.id;
 
-                UPDATE public.pantry_items
-                SET quantity = v_new_qty,
-                    updated_at = TIMEZONE('utc', NOW())
-                WHERE id = v_pantry_rec.id;
+            v_deducted_count := v_deducted_count + 1;
 
-                v_deducted_count := v_deducted_count + 1;
-
-                v_results := v_results || jsonb_build_object(
-                    'item_name', v_item_name,
-                    'pantry_id', v_pantry_rec.id,
-                    'previous_quantity', v_pantry_rec.quantity,
-                    'deducted_amount', ROUND(v_converted_amount, 3),
-                    'requested_amount', v_deduct_amount,
-                    'requested_unit', v_unit,
-                    'remaining_quantity', v_new_qty,
-                    'unit', v_pantry_rec.unit,
-                    'status', 'deducted'
-                );
-            END IF;
+            v_results := v_results || jsonb_build_object(
+                'item_name', v_item_name,
+                'pantry_id', v_pantry_rec.id,
+                'previous_quantity', v_pantry_rec.quantity,
+                'deducted_amount', v_deduct_amount,
+                'remaining_quantity', v_new_qty,
+                'unit', v_pantry_rec.unit,
+                'status', 'deducted'
+            );
         ELSE
             -- Item not in pantry
             v_results := v_results || jsonb_build_object(
                 'item_name', v_item_name,
                 'deducted_amount', v_deduct_amount,
-                'requested_unit', v_unit,
                 'status', 'not_found'
             );
         END IF;
@@ -356,10 +210,9 @@ BEGIN
 END;
 $$;
 
--- Restrict execution permission to authenticated users only (never anon/PUBLIC)
-REVOKE ALL ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) FROM anon;
+-- Grant execution permission
 GRANT EXECUTE ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) TO anon;
 
 -- Trigger to auto-create profile on auth.users sign up
 CREATE OR REPLACE FUNCTION public.handle_new_user()
