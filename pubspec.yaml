@@ -47,6 +47,9 @@ dependencies:
   # Receipt Photo Capture and Gallery Picker
   image_picker: ^1.1.2
 
+  # Video file upload for the Video Recipe Reader
+  file_picker: ^8.1.2
+
   # Formatting and Utilities
   intl: ^0.19.0
   uuid: ^4.5.1

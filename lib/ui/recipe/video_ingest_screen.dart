@@ -1,11 +1,14 @@
 // ignore_for_file: deprecated_member_use
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../providers/app_provider.dart';
 import '../../core/theme/app_theme.dart';
-import 'recipe_detail_screen.dart';
+import '../../models/recipe.dart';
+import 'recipe_review_screen.dart';
 
 class VideoIngestScreen extends StatefulWidget {
   const VideoIngestScreen({super.key});
@@ -17,55 +20,57 @@ class VideoIngestScreen extends StatefulWidget {
 class _VideoIngestScreenState extends State<VideoIngestScreen> {
   final _urlController = TextEditingController();
 
-  final List<Map<String, String>> _sampleVideos = [
-    {
-      'title': 'Garlic Butter Chicken (TikTok)',
-      'url': 'https://www.tiktok.com/@cooking/video/7391823746',
-      'platform': 'TikTok',
-      'icon': '🎵',
-    },
-    {
-      'title': '15-Min Aglio e Olio (Shorts)',
-      'url': 'https://www.youtube.com/shorts/pasta12345',
-      'platform': 'YouTube Shorts',
-      'icon': '▶️',
-    },
-    {
-      'title': 'Creamy Honey Glaze (Reels)',
-      'url': 'https://www.instagram.com/reel/C89abcdef/',
-      'platform': 'Instagram Reels',
-      'icon': '📸',
-    },
-  ];
+  /// Shown under the buttons when the last attempt failed.
+  String? _error;
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    super.dispose();
+  }
 
   Future<void> _handleIngest() async {
     final url = _urlController.text.trim();
     if (url.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please paste a TikTok, Reels, or Shorts URL')),
-      );
+      setState(() => _error = 'Paste a TikTok, Instagram Reel or YouTube Shorts link first.');
       return;
     }
-
     FocusScope.of(context).unfocus();
+    setState(() => _error = null);
     final provider = context.read<AppProvider>();
     final recipe = await provider.ingestVideoUrl(url);
+    _showResult(provider, recipe);
+  }
 
-    if (recipe != null && mounted) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => RecipeDetailScreen(recipe: recipe),
-        ),
-      );
-    } else if (mounted && provider.errorMessage != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: Colors.red[700],
-          content: Text(provider.errorMessage!),
-        ),
-      );
+  Future<void> _handleUpload() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.video,
+      withData: kIsWeb, // web has no file path; mobile/desktop stream from disk
+    );
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+    final file = picked.files.single;
+
+    setState(() => _error = null);
+    final provider = context.read<AppProvider>();
+    final recipe = await provider.ingestVideoFile(
+      path: kIsWeb ? null : file.path,
+      bytes: kIsWeb ? file.bytes : null,
+      filename: file.name,
+    );
+    _showResult(provider, recipe);
+  }
+
+  void _showResult(AppProvider provider, Recipe? recipe) {
+    if (!mounted) return;
+    if (recipe == null) {
+      setState(() => _error = provider.errorMessage ?? 'Could not read this video.');
+      return;
     }
+    // Nothing is saved yet: the user reviews and corrects the recipe first.
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => RecipeReviewScreen(draft: recipe)),
+    );
   }
 
   @override
@@ -118,7 +123,7 @@ class _VideoIngestScreenState extends State<VideoIngestScreen> {
                   ),
                   SizedBox(height: 8),
                   Text(
-                    'Paste a short-form video link. Cook-Ed extracts the audio track, transcribes dialogue with Whisper, and structures ingredients & instructions with Gemini Flash.',
+                    'Paste a short-form video link or upload a video. Cook-Ed listens to the audio, reads the caption, and builds the ingredient list and steps. You review and correct it before it is saved.',
                     style: TextStyle(fontSize: 13, height: 1.4, color: Colors.white70),
                   ),
                 ],
@@ -161,45 +166,46 @@ class _VideoIngestScreenState extends State<VideoIngestScreen> {
             // Ingest Button or Pipeline Progress Tracker
             if (provider.isIngesting)
               _buildPipelineProgress(provider)
-            else
+            else ...[
               ElevatedButton.icon(
                 onPressed: _handleIngest,
                 icon: const Icon(Icons.auto_fix_high_rounded),
                 label: const Text('Extract & Structure Recipe'),
               ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _handleUpload,
+                icon: const Icon(Icons.upload_file_rounded),
+                label: const Text('Upload a video instead'),
+              ),
+            ],
 
-            const SizedBox(height: 32),
-
-            // Sample Demo Link Chips
-            const Text(
-              'Or test with sample video links:',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-            ),
-            const SizedBox(height: 12),
-            ..._sampleVideos.map((sample) {
-              return Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: ListTile(
-                  leading: Text(
-                    sample['icon']!,
-                    style: const TextStyle(fontSize: 26),
-                  ),
-                  title: Text(
-                    sample['title']!,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  subtitle: Text(
-                    sample['platform']!,
-                    style: TextStyle(color: Colors.grey[400], fontSize: 12),
-                  ),
-                  trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14),
-                  onTap: () {
-                    _urlController.text = sample['url']!;
-                    _handleIngest();
-                  },
+            if (_error != null && !provider.isIngesting) ...[
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.red.withValues(alpha: 0.5)),
                 ),
-              );
-            }),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.error_outline, color: Colors.redAccent, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(_error!, style: const TextStyle(fontSize: 13, height: 1.4))),
+                  ],
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 24),
+            Text(
+              'Tip: public videos work best. Private or login-only videos cannot be read from a link, '
+              'but you can download them and use "Upload a video instead".',
+              style: TextStyle(fontSize: 12, color: Colors.grey[500], height: 1.4),
+            ),
           ],
         ),
       ),

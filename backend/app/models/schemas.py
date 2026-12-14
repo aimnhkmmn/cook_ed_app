@@ -1,3 +1,4 @@
+import uuid
 from typing import List, Optional
 from pydantic import BaseModel, Field
 
@@ -13,6 +14,8 @@ class InstructionStep(BaseModel):
     instruction: str
 
 class RecipeResponse(BaseModel):
+    # Generated server-side so the app always has a valid UUID to save the recipe under.
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     title: str
     description: Optional[str] = ""
     video_url: Optional[str] = ""
@@ -85,3 +88,20 @@ class MealConfirmRequest(BaseModel):
     recipe_title: str
     servings_cooked: int
     items: List[DeductionItemRequest]
+
+
+# --- Ingestion jobs (real progress) ---
+class IngestJobCreated(BaseModel):
+    job_id: str
+
+class IngestJobStatus(BaseModel):
+    job_id: str
+    # queued | running | done | error
+    state: str
+    # downloading | transcribing | structuring | done
+    stage: str
+    progress: float = 0.0
+    message: str = ""
+    recipe: Optional[RecipeResponse] = None
+    error_code: Optional[str] = None
+    error: Optional[str] = None

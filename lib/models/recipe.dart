@@ -30,6 +30,35 @@ class Recipe {
     this.createdAt,
   });
 
+  Recipe copyWith({
+    String? id,
+    String? userId,
+    String? title,
+    String? description,
+    String? videoUrl,
+    String? sourcePlatform,
+    int? defaultServings,
+    int? prepTimeMinutes,
+    int? cookTimeMinutes,
+    List<Ingredient>? ingredients,
+    List<CookingStep>? instructions,
+  }) {
+    return Recipe(
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      videoUrl: videoUrl ?? this.videoUrl,
+      sourcePlatform: sourcePlatform ?? this.sourcePlatform,
+      defaultServings: defaultServings ?? this.defaultServings,
+      prepTimeMinutes: prepTimeMinutes ?? this.prepTimeMinutes,
+      cookTimeMinutes: cookTimeMinutes ?? this.cookTimeMinutes,
+      ingredients: ingredients ?? this.ingredients,
+      instructions: instructions ?? this.instructions,
+      createdAt: createdAt,
+    );
+  }
+
   Map<String, dynamic> toMap() {
     return {
       'id': id,

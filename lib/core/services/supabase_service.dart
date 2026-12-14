@@ -252,11 +252,31 @@ class SupabaseService {
     }
   }
 
-  Future<void> saveRecipe(Recipe recipe) async {
+  /// Saves a recipe for the signed-in user. The row is always written under the
+  /// current user's id and a fresh UUID is generated if the recipe has none.
+  Future<Recipe> saveRecipe(Recipe recipe) async {
+    final uid = currentUserId;
+    if (uid == null) {
+      throw Exception('Please sign in to save recipes.');
+    }
+    final toSave = recipe.copyWith(
+      id: recipe.id.isEmpty ? const Uuid().v4() : recipe.id,
+      userId: uid,
+    );
     if (isLiveSupabase) {
-      await _client!.from('recipes').insert(recipe.toMap());
+      await _client!.from('recipes').insert(toSave.toMap());
     } else {
-      _mockRecipes.insert(0, recipe);
+      _mockRecipes.insert(0, toSave);
+    }
+    return toSave;
+  }
+
+  Future<void> deleteRecipe(String recipeId) async {
+    if (isLiveSupabase) {
+      // Row-level security limits this to the signed-in user's own recipes.
+      await _client!.from('recipes').delete().eq('id', recipeId);
+    } else {
+      _mockRecipes.removeWhere((r) => r.id == recipeId);
     }
   }
 

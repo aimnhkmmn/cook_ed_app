@@ -187,48 +187,89 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
-  // --- Video Recipe Ingestion Action ---
-  Future<Recipe?> ingestVideoUrl(String url) async {
+  // --- Video Recipe Ingestion Actions ---
+  /// Reads a video link and returns a DRAFT recipe (not saved yet) so the user can review it.
+  Future<Recipe?> ingestVideoUrl(String url) {
+    return _runIngest((onProgress) => _api.ingestVideo(url, onProgress: onProgress));
+  }
+
+  /// Reads an uploaded video file and returns a DRAFT recipe (not saved yet).
+  Future<Recipe?> ingestVideoFile({
+    String? path,
+    Uint8List? bytes,
+    required String filename,
+  }) {
+    return _runIngest(
+      (onProgress) => _api.ingestVideoFile(
+        path: path,
+        bytes: bytes,
+        filename: filename,
+        onProgress: onProgress,
+      ),
+    );
+  }
+
+  Future<Recipe?> _runIngest(
+    Future<Recipe> Function(IngestProgressCallback onProgress) job,
+  ) async {
     _isIngesting = true;
     _errorMessage = null;
+    _ingestStatusText = 'Starting...';
+    _ingestProgress = 0.02;
     notifyListeners();
 
     try {
-      // Step 1: Downloading Audio
-      _ingestStatusText = 'Extracting audio from video (yt-dlp)...';
-      _ingestProgress = 0.3;
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 600));
-
-      // Step 2: Speech-to-Text
-      _ingestStatusText = 'Transcribing spoken dialogue (Whisper AI)...';
-      _ingestProgress = 0.65;
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 600));
-
-      // Step 3: Structuring with Gemini Flash
-      _ingestStatusText = 'Structuring ingredients & steps (Gemini Flash)...';
-      _ingestProgress = 0.9;
-      notifyListeners();
-
-      final recipe = await _api.ingestVideo(url);
-      _currentRecipe = recipe;
-      _targetServings = recipe.defaultServings;
-
-      // Automatically add to saved recipes
-      await _supabase.saveRecipe(recipe);
-      await refreshRecipes();
-
-      _ingestStatusText = 'Recipe ready!';
-      _ingestProgress = 1.0;
+      final recipe = await job((progress, message) {
+        _ingestProgress = progress;
+        _ingestStatusText = message;
+        notifyListeners();
+      });
       _isIngesting = false;
       notifyListeners();
       return recipe;
+    } on IngestException catch (e) {
+      _errorMessage = e.message;
     } catch (e) {
-      _isIngesting = false;
-      _errorMessage = 'Failed to ingest video: $e';
+      debugPrint('[AppProvider] Unexpected ingest error: $e');
+      _errorMessage = 'Something unexpected went wrong while reading the video. Please try again.';
+    }
+    _isIngesting = false;
+    notifyListeners();
+    return null;
+  }
+
+  /// Saves a reviewed recipe. Returns the saved recipe, or null (with [errorMessage] set).
+  Future<Recipe?> saveRecipe(Recipe recipe) async {
+    _errorMessage = null;
+    try {
+      final saved = await _supabase.saveRecipe(recipe);
+      await refreshRecipes();
+      _currentRecipe = saved;
+      _targetServings = saved.defaultServings;
+      notifyListeners();
+      return saved;
+    } catch (e) {
+      debugPrint('[AppProvider] Saving recipe failed: $e');
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
       notifyListeners();
       return null;
+    }
+  }
+
+  /// Deletes a saved recipe. The row disappears from the list immediately (a swiped-away
+  /// Dismissible must leave the tree synchronously) and comes back if the server refuses.
+  Future<bool> deleteRecipe(String recipeId) async {
+    _savedRecipes = _savedRecipes.where((r) => r.id != recipeId).toList();
+    if (_currentRecipe?.id == recipeId) _currentRecipe = null;
+    notifyListeners();
+    try {
+      await _supabase.deleteRecipe(recipeId);
+      return true;
+    } catch (e) {
+      debugPrint('[AppProvider] Deleting recipe failed: $e');
+      _errorMessage = 'Could not delete the recipe. Please try again.';
+      await refreshRecipes(); // restore the list from the server
+      return false;
     }
   }
 

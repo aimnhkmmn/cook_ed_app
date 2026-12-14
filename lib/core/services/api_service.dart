@@ -1,16 +1,40 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
 import '../../models/recipe.dart';
-import '../../models/ingredient.dart';
-import '../../models/cooking_step.dart';
 import '../../models/receipt_item.dart';
 import '../../models/pantry_item.dart';
 import '../../models/stock_status.dart';
 
+/// A failure in the video-to-recipe pipeline with a message that is safe to show to the user.
+class IngestException implements Exception {
+  final String message;
+
+  /// Machine-readable reason from the backend (e.g. `private_video`, `no_recipe`), if known.
+  final String? code;
+
+  IngestException(this.message, {this.code});
+
+  @override
+  String toString() => message;
+}
+
+/// Called with a value from 0.0 to 1.0 and a human-readable status line.
+typedef IngestProgressCallback = void Function(double progress, String message);
+
 class ApiService {
+  ApiService({http.Client? client, Duration? pollInterval})
+      : _client = client ?? http.Client(),
+        _pollInterval = pollInterval ?? const Duration(milliseconds: 1200);
+
+  final http.Client _client;
+  final Duration _pollInterval;
+
+  /// Longest we wait for one video (download + transcription + AI) before giving up.
+  static const Duration ingestTimeout = Duration(minutes: 10);
+
   String _baseUrl = AppConstants.defaultBackendUrl;
 
   String get baseUrl => _baseUrl;
@@ -19,31 +43,127 @@ class ApiService {
   }
 
   // --- Video Recipe Ingestion ---
-  Future<Recipe> ingestVideo(String url) async {
-    final endpoint = Uri.parse('$_baseUrl/api/recipe/ingest-video');
-    try {
-      final response = await http
+  /// Reads a TikTok / Instagram Reel / YouTube Short link and returns a draft recipe.
+  /// Throws [IngestException] with a readable message on any failure.
+  Future<Recipe> ingestVideo(String url, {IngestProgressCallback? onProgress}) async {
+    final jobId = await _startJob(
+      () => _client
           .post(
-            endpoint,
+            Uri.parse('$_baseUrl/api/recipe/jobs'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'url': url}),
           )
-          .timeout(const Duration(seconds: 45));
+          .timeout(const Duration(seconds: 30)),
+    );
+    return _pollJob(jobId, onProgress);
+  }
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return Recipe.fromMap(data);
-      } else {
-        final error = jsonDecode(response.body);
-        throw Exception(error['detail'] ?? 'Video ingestion failed');
-      }
-    } catch (e) {
-      debugPrint(
-        '[ApiService] Backend call failed: $e. Falling back to realistic simulation.',
-      );
-      // Graceful realistic fallback if backend is not running yet
-      return _generateSimulatedRecipe(url);
+  /// Uploads a video file (from the gallery or files) and returns a draft recipe.
+  /// Pass [path] on mobile/desktop, or [bytes] on web.
+  Future<Recipe> ingestVideoFile({
+    String? path,
+    Uint8List? bytes,
+    required String filename,
+    IngestProgressCallback? onProgress,
+  }) async {
+    if (path == null && bytes == null) {
+      throw IngestException('No video file was selected.');
     }
+    final jobId = await _startJob(() async {
+      final request = http.MultipartRequest('POST', Uri.parse('$_baseUrl/api/recipe/jobs/upload'));
+      request.files.add(
+        bytes != null
+            ? http.MultipartFile.fromBytes('file', bytes, filename: filename)
+            : await http.MultipartFile.fromPath('file', path!, filename: filename),
+      );
+      onProgress?.call(0.03, 'Uploading video...');
+      final streamed = await _client.send(request).timeout(ingestTimeout);
+      return http.Response.fromStream(streamed);
+    });
+    return _pollJob(jobId, onProgress);
+  }
+
+  Future<String> _startJob(Future<http.Response> Function() send) async {
+    final http.Response response;
+    try {
+      response = await send();
+    } on TimeoutException {
+      throw IngestException('The Cook-Ed server took too long to respond. Check your connection and try again.');
+    } catch (e) {
+      debugPrint('[ApiService] Could not reach backend: $e');
+      throw IngestException(
+        'Cannot reach the Cook-Ed server at $_baseUrl. Make sure the backend is running '
+        'and the Backend URL in Settings is correct.',
+      );
+    }
+    if (response.statusCode != 200) {
+      throw IngestException(_errorDetail(response, 'Could not start reading the video.'));
+    }
+    final jobId = (jsonDecode(response.body) as Map<String, dynamic>)['job_id']?.toString();
+    if (jobId == null || jobId.isEmpty) {
+      throw IngestException('The server returned an unexpected response. Please try again.');
+    }
+    return jobId;
+  }
+
+  Future<Recipe> _pollJob(String jobId, IngestProgressCallback? onProgress) async {
+    final deadline = DateTime.now().add(ingestTimeout);
+    var consecutiveFailures = 0;
+
+    while (DateTime.now().isBefore(deadline)) {
+      await Future.delayed(_pollInterval);
+
+      final http.Response response;
+      try {
+        response = await _client
+            .get(Uri.parse('$_baseUrl/api/recipe/jobs/$jobId'))
+            .timeout(const Duration(seconds: 15));
+        consecutiveFailures = 0;
+      } catch (e) {
+        // A dropped poll is not fatal: the job keeps running on the server.
+        consecutiveFailures++;
+        debugPrint('[ApiService] Poll failed ($consecutiveFailures): $e');
+        if (consecutiveFailures >= 5) {
+          throw IngestException('Lost connection to the Cook-Ed server while reading the video. Please try again.');
+        }
+        continue;
+      }
+
+      if (response.statusCode != 200) {
+        throw IngestException(_errorDetail(response, 'Lost track of the video job. Please try again.'));
+      }
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final state = data['state']?.toString();
+      if (state == 'done') {
+        final recipeMap = data['recipe'];
+        if (recipeMap is! Map) {
+          throw IngestException('The server finished but returned no recipe. Please try again.');
+        }
+        onProgress?.call(1.0, 'Recipe ready!');
+        return Recipe.fromMap(Map<String, dynamic>.from(recipeMap));
+      }
+      if (state == 'error') {
+        throw IngestException(
+          data['error']?.toString() ?? 'The video could not be turned into a recipe.',
+          code: data['error_code']?.toString(),
+        );
+      }
+      final progress = (data['progress'] is num) ? (data['progress'] as num).toDouble() : 0.0;
+      onProgress?.call(progress.clamp(0.0, 0.99).toDouble(), data['message']?.toString() ?? 'Working...');
+    }
+
+    throw IngestException('Reading this video is taking too long. Try a shorter video.');
+  }
+
+  String _errorDetail(http.Response response, String fallback) {
+    try {
+      final body = jsonDecode(response.body);
+      final detail = body is Map ? body['detail'] : null;
+      if (detail is String && detail.isNotEmpty) return detail;
+      if (detail is List && detail.isNotEmpty) return 'That request was not valid. Check the link and try again.';
+    } catch (_) {}
+    return fallback;
   }
 
   // --- Receipt OCR Scanning ---
@@ -157,123 +277,6 @@ class ApiService {
     }
 
     return results;
-  }
-
-  // Realistic mock data if testing without live server
-  Recipe _generateSimulatedRecipe(String url) {
-    final isPasta =
-        url.toLowerCase().contains('pasta') ||
-        url.toLowerCase().contains('spaghetti');
-    return Recipe(
-      id: const Uuid().v4(),
-      userId: 'user',
-      title: isPasta
-          ? 'Garlic Butter Spaghetti Aglio e Olio'
-          : 'Crispy Garlic Honey Glazed Chicken',
-      description:
-          'Ingested from short-form video. Parsed audio and dialogue into standardized proportions.',
-      videoUrl: url,
-      sourcePlatform: url.contains('tiktok')
-          ? 'TikTok'
-          : url.contains('instagram')
-          ? 'Instagram Reels'
-          : 'YouTube Shorts',
-      defaultServings: 2,
-      prepTimeMinutes: 10,
-      cookTimeMinutes: 15,
-      ingredients: isPasta
-          ? [
-              Ingredient(
-                name: 'Spaghetti Pasta',
-                amount: 300.0,
-                unit: 'g',
-                category: 'Pantry & Dry Goods',
-              ),
-              Ingredient(
-                name: 'Garlic',
-                amount: 6.0,
-                unit: 'cloves',
-                category: 'Produce',
-              ),
-              Ingredient(
-                name: 'Olive Oil',
-                amount: 60.0,
-                unit: 'ml',
-                category: 'Pantry & Dry Goods',
-              ),
-              Ingredient(
-                name: 'Red Pepper Flakes',
-                amount: 1.0,
-                unit: 'tsp',
-                category: 'Spices & Seasonings',
-              ),
-              Ingredient(
-                name: 'Parsley',
-                amount: 20.0,
-                unit: 'g',
-                category: 'Produce',
-              ),
-            ]
-          : [
-              Ingredient(
-                name: 'Chicken Breast',
-                amount: 500.0,
-                unit: 'g',
-                category: 'Meat & Seafood',
-              ),
-              Ingredient(
-                name: 'Garlic',
-                amount: 5.0,
-                unit: 'cloves',
-                category: 'Produce',
-              ),
-              Ingredient(
-                name: 'Soy Sauce',
-                amount: 45.0,
-                unit: 'ml',
-                category: 'Pantry & Dry Goods',
-              ),
-              Ingredient(
-                name: 'Honey',
-                amount: 30.0,
-                unit: 'ml',
-                category: 'Pantry & Dry Goods',
-              ),
-              Ingredient(
-                name: 'Olive Oil',
-                amount: 20.0,
-                unit: 'ml',
-                category: 'Pantry & Dry Goods',
-              ),
-            ],
-      instructions: [
-        CookingStep(
-          stepNumber: 1,
-          instruction: 'Prep all fresh ingredients and measure seasonings.',
-        ),
-        CookingStep(
-          stepNumber: 2,
-          instruction:
-              'Heat oil in a pan over medium heat and gently sauté minced garlic until fragrant.',
-        ),
-        CookingStep(
-          stepNumber: 3,
-          instruction:
-              'Combine main protein/pasta into the aromatics and toss thoroughly.',
-        ),
-        CookingStep(
-          stepNumber: 4,
-          instruction:
-              'Simmer on low for 3 minutes until sauce is glossy and coats everything evenly.',
-        ),
-        CookingStep(
-          stepNumber: 5,
-          instruction:
-              'Garnish with freshly chopped herbs and serve immediately.',
-        ),
-      ],
-      createdAt: DateTime.now(),
-    );
   }
 
   List<ReceiptScannedItem> _generateSimulatedReceiptItems() {

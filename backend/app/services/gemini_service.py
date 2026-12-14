@@ -7,6 +7,18 @@ from google.genai import types
 from app.config import settings
 from app.models.schemas import RecipeResponse, IngredientItem, InstructionStep, ReceiptScanResponse, ReceiptItem
 
+# Gemini accepts inline request payloads up to roughly 20 MB in total.
+MAX_INLINE_VIDEO_BYTES = 14 * 1024 * 1024
+
+_VIDEO_MIME = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+    ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo",
+    ".3gp": "video/3gpp",
+}
+
+def _video_mime(path: str) -> str:
+    return _VIDEO_MIME.get(os.path.splitext(path)[1].lower(), "video/mp4")
+
 logger = logging.getLogger(__name__)
 
 def get_gemini_client():
@@ -42,10 +54,17 @@ def _call_gemini_json_with_fallback(client, contents, temperature: float = 0.2):
 
     raise RuntimeError(f"All Gemini model attempts failed: {last_error}")
 
-def structure_recipe_from_transcript(transcript: str, video_title: Optional[str] = None, audio_path: Optional[str] = None) -> RecipeResponse:
+def structure_recipe_from_transcript(
+    transcript: str,
+    video_title: Optional[str] = None,
+    audio_path: Optional[str] = None,
+    caption_text: str = "",
+    video_path: Optional[str] = None,
+) -> RecipeResponse:
     """
-    Uses Gemini Flash to parse dialogue transcript (or audio) into a structured recipe
-    with standardized ingredient units and sequential instructions.
+    Uses Gemini Flash to parse the spoken transcript (or the audio itself), the post
+    caption / subtitles, and (for uploads) the on-screen text of the video into a
+    structured recipe with standardized ingredient units and sequential instructions.
     """
     client = get_gemini_client()
 
@@ -54,12 +73,19 @@ You are an expert culinary AI for the Cook-Ed kitchen management platform.
 Analyze the following cooking video information:
 
 Video Title: {video_title or 'Cooking Video'}
-Spoken Audio Transcription:
+Spoken Audio Transcription (may be empty if the audio was attached instead):
 \"\"\"{transcript}\"\"\"
+Written text from the creator (post caption, description, subtitles; may be empty):
+\"\"\"{caption_text or '(none)'}\"\"\"
 
 Task:
 Convert this unstructured cooking dialogue/notes into a complete, well-organized recipe JSON.
+Use ALL sources together: the spoken audio, the written caption/subtitles, and any text that
+appears on screen if a video is attached. Short videos often show quantities only as text and
+never say them aloud, so prefer exact written quantities over guesses. If the sources disagree,
+trust the written quantities.
 Rules:
+0. If the video is NOT about cooking or preparing food, return an empty "ingredients" list and an empty "instructions" list. Never invent a recipe.
 1. Standardize all ingredient units into clean culinary units: 'g', 'kg', 'ml', 'l', 'pcs', 'cloves', 'tbsp', 'tsp', 'cup', 'pinch'.
 2. Provide precise numeric amounts (floats or integers). If unspecified in video, make a realistic estimation based on the serving size.
 3. Categorize ingredients into: 'Meat & Seafood', 'Produce', 'Dairy & Eggs', 'Pantry & Dry Goods', 'Spices & Seasonings', 'Canned Goods', 'Other'.
@@ -96,9 +122,11 @@ Return ONLY valid JSON matching this schema:
         with open(audio_path, "rb") as f:
             audio_bytes = f.read()
             contents.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/mp3"))
-        contents.append(prompt)
-    else:
-        contents.append(prompt)
+    # Uploaded videos (small enough to send inline) let Gemini read on-screen text too.
+    if video_path and os.path.exists(video_path) and os.path.getsize(video_path) <= MAX_INLINE_VIDEO_BYTES:
+        with open(video_path, "rb") as f:
+            contents.append(types.Part.from_bytes(data=f.read(), mime_type=_video_mime(video_path)))
+    contents.append(prompt)
 
     try:
         response = _call_gemini_json_with_fallback(client, contents=contents, temperature=0.2)
@@ -126,9 +154,9 @@ Return ONLY valid JSON matching this schema:
         return RecipeResponse(
             title=data.get("title", video_title or "Cook-Ed Ingested Recipe"),
             description=data.get("description", ""),
-            default_servings=int(data.get("default_servings", 2)),
-            prep_time_minutes=int(data.get("prep_time_minutes", 15)),
-            cook_time_minutes=int(data.get("cook_time_minutes", 20)),
+            default_servings=max(1, int(data.get("default_servings", 2) or 2)),
+            prep_time_minutes=int(data.get("prep_time_minutes", 15) or 15),
+            cook_time_minutes=int(data.get("cook_time_minutes", 20) or 20),
             ingredients=ingredients,
             instructions=instructions,
             raw_transcript=transcript

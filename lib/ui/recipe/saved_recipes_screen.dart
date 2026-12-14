@@ -9,6 +9,32 @@ import 'recipe_detail_screen.dart';
 class SavedRecipesScreen extends StatelessWidget {
   const SavedRecipesScreen({super.key});
 
+  Future<bool> _confirmDelete(BuildContext context, String title) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete recipe?'),
+        content: Text('"$title" will be removed from your saved recipes. This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  Future<void> _delete(BuildContext context, AppProvider provider, String id, String title) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final deleted = await provider.deleteRecipe(id);
+    messenger.showSnackBar(SnackBar(
+      content: Text(deleted ? 'Deleted "$title"' : (provider.errorMessage ?? 'Could not delete the recipe')),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AppProvider>();
@@ -48,7 +74,22 @@ class SavedRecipesScreen extends StatelessWidget {
               itemCount: recipes.length,
               itemBuilder: (context, index) {
                 final recipe = recipes[index];
-                return Card(
+                return Dismissible(
+                  key: ValueKey(recipe.id),
+                  direction: DismissDirection.endToStart,
+                  confirmDismiss: (_) => _confirmDelete(context, recipe.title),
+                  onDismissed: (_) => _delete(context, provider, recipe.id, recipe.title),
+                  background: Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(right: 24),
+                    alignment: Alignment.centerRight,
+                    decoration: BoxDecoration(
+                      color: Colors.red.withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Icon(Icons.delete_outline_rounded, color: Colors.white),
+                  ),
+                  child: Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(16),
@@ -97,6 +138,18 @@ class SavedRecipesScreen extends StatelessWidget {
                                 '${recipe.prepTimeMinutes + recipe.cookTimeMinutes}m',
                                 style: TextStyle(fontSize: 12, color: Colors.grey[400]),
                               ),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () async {
+                                  if (await _confirmDelete(context, recipe.title) && context.mounted) {
+                                    await _delete(context, provider, recipe.id, recipe.title);
+                                  }
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+                                  child: Icon(Icons.delete_outline_rounded, size: 18, color: Colors.grey[400]),
+                                ),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 10),
@@ -112,6 +165,7 @@ class SavedRecipesScreen extends StatelessWidget {
                         ],
                       ),
                     ),
+                  ),
                   ),
                 );
               },
