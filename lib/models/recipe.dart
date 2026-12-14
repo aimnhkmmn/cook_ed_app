@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import 'ingredient.dart';
 import 'cooking_step.dart';
 
@@ -29,6 +30,36 @@ class Recipe {
     required this.instructions,
     this.createdAt,
   });
+
+  Recipe copyWith({
+    String? id,
+    String? userId,
+    String? title,
+    String? description,
+    String? videoUrl,
+    String? sourcePlatform,
+    int? defaultServings,
+    int? prepTimeMinutes,
+    int? cookTimeMinutes,
+    List<Ingredient>? ingredients,
+    List<CookingStep>? instructions,
+    DateTime? createdAt,
+  }) {
+    return Recipe(
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      videoUrl: videoUrl ?? this.videoUrl,
+      sourcePlatform: sourcePlatform ?? this.sourcePlatform,
+      defaultServings: defaultServings ?? this.defaultServings,
+      prepTimeMinutes: prepTimeMinutes ?? this.prepTimeMinutes,
+      cookTimeMinutes: cookTimeMinutes ?? this.cookTimeMinutes,
+      ingredients: ingredients ?? this.ingredients,
+      instructions: instructions ?? this.instructions,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
 
   Map<String, dynamic> toMap() {
     return {
@@ -63,8 +94,9 @@ class Recipe {
           .toList();
     }
 
+    final rawId = map['id']?.toString().trim() ?? '';
     return Recipe(
-      id: map['id']?.toString() ?? '',
+      id: rawId.isNotEmpty ? rawId : const Uuid().v4(),
       userId: map['user_id']?.toString() ?? '',
       title: map['title']?.toString() ?? 'Untitled Recipe',
       description: map['description']?.toString() ?? '',

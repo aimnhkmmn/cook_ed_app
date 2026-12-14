@@ -350,10 +350,27 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
                 child: Column(
                   children: [
                     for (int i = 0; i < widget.stockStatusList.length; i++) ...[
-                      if (i > 0)
-                        Divider(
-                          height: 1,
-                          color: Colors.grey.withValues(alpha: 0.15),
+                      if (i > 0) Divider(height: 1, color: Colors.grey.withValues(alpha: 0.15)),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                widget.stockStatusList[i].ingredientName,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                            Text(
+                              '-${formatAmount(widget.stockStatusList[i].requiredAmount)} ${widget.stockStatusList[i].requiredUnit}',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.accentOrange,
+                              ),
+                            ),
+                          ],
                         ),
                       _buildIngredientRow(widget.stockStatusList[i]),
                     ],

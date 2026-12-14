@@ -379,3 +379,150 @@ DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- ==============================================================================
+-- 6. HOUSEHOLD PANTRY SHARING (households + household_members + RLS updates)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.households (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    invite_code TEXT NOT NULL UNIQUE,
+    created_by UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW())
+);
+
+CREATE TABLE IF NOT EXISTS public.household_members (
+    household_id UUID NOT NULL REFERENCES public.households(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'member',
+    joined_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()),
+    PRIMARY KEY (household_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_household_members_user_id
+    ON public.household_members(user_id);
+
+ALTER TABLE public.pantry_items
+    ADD COLUMN IF NOT EXISTS household_id UUID REFERENCES public.households(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_pantry_household_id
+    ON public.pantry_items(household_id);
+
+CREATE OR REPLACE FUNCTION public.is_household_member(p_household_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.household_members
+        WHERE household_id = p_household_id
+          AND user_id = auth.uid()
+    );
+$$;
+
+GRANT EXECUTE ON FUNCTION public.is_household_member(UUID) TO authenticated;
+
+ALTER TABLE public.households ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Members can view their households" ON public.households;
+CREATE POLICY "Members can view their households"
+ON public.households FOR SELECT
+USING (created_by = auth.uid() OR public.is_household_member(id));
+
+DROP POLICY IF EXISTS "Authenticated users can create households" ON public.households;
+CREATE POLICY "Authenticated users can create households"
+ON public.households FOR INSERT
+WITH CHECK (auth.uid() = created_by);
+
+DROP POLICY IF EXISTS "Owners can update their households" ON public.households;
+CREATE POLICY "Owners can update their households"
+ON public.households FOR UPDATE
+USING (created_by = auth.uid())
+WITH CHECK (created_by = auth.uid());
+
+ALTER TABLE public.household_members ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Members can view household roster" ON public.household_members;
+CREATE POLICY "Members can view household roster"
+ON public.household_members FOR SELECT
+USING (user_id = auth.uid() OR public.is_household_member(household_id));
+
+DROP POLICY IF EXISTS "Users can add themselves to a household" ON public.household_members;
+CREATE POLICY "Users can add themselves to a household"
+ON public.household_members FOR INSERT
+WITH CHECK (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "Users can leave a household" ON public.household_members;
+CREATE POLICY "Users can leave a household"
+ON public.household_members FOR DELETE
+USING (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "Users can manage own pantry items" ON public.pantry_items;
+DROP POLICY IF EXISTS "Users and household members can manage pantry items" ON public.pantry_items;
+
+CREATE POLICY "Users and household members can manage pantry items"
+ON public.pantry_items FOR ALL
+USING (
+    auth.uid() = user_id
+    OR (household_id IS NOT NULL AND public.is_household_member(household_id))
+)
+WITH CHECK (
+    auth.uid() = user_id
+    OR (household_id IS NOT NULL AND public.is_household_member(household_id))
+);
+
+DROP POLICY IF EXISTS "Household members can view each other profiles" ON public.profiles;
+CREATE POLICY "Household members can view each other profiles"
+ON public.profiles FOR SELECT
+USING (
+    auth.uid() = id
+    OR EXISTS (
+        SELECT 1
+        FROM public.household_members hm1
+        JOIN public.household_members hm2 ON hm1.household_id = hm2.household_id
+        WHERE hm1.user_id = auth.uid()
+          AND hm2.user_id = public.profiles.id
+    )
+);
+
+CREATE OR REPLACE FUNCTION public.join_household_by_code(p_invite_code TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_user_id UUID := auth.uid();
+    v_household RECORD;
+BEGIN
+    IF v_user_id IS NULL THEN
+        RETURN jsonb_build_object('success', false, 'message', 'Authentication required.');
+    END IF;
+
+    SELECT * INTO v_household
+    FROM public.households
+    WHERE upper(invite_code) = upper(trim(p_invite_code))
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'message', 'Invalid invite code.');
+    END IF;
+
+    INSERT INTO public.household_members (household_id, user_id, role)
+    VALUES (v_household.id, v_user_id, 'member')
+    ON CONFLICT (household_id, user_id) DO NOTHING;
+
+    UPDATE public.pantry_items
+    SET household_id = v_household.id
+    WHERE user_id = v_user_id
+      AND household_id IS NULL;
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'household', to_jsonb(v_household)
+    );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.join_household_by_code(TEXT) TO authenticated;

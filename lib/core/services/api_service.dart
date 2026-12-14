@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
-import '../utils/unit_converter.dart';
+import 'stock_calculator.dart';
 import '../../models/recipe.dart';
 import '../../models/ingredient.dart';
 import '../../models/cooking_step.dart';
@@ -53,123 +53,56 @@ class ApiService {
     String filename = 'receipt.jpg',
   }) async {
     final endpoint = Uri.parse('$_baseUrl/api/receipt/scan');
-    try {
-      final request = http.MultipartRequest('POST', endpoint);
-      request.files.add(
-        http.MultipartFile.fromBytes('file', imageBytes, filename: filename),
-      );
+    final request = http.MultipartRequest('POST', endpoint);
+    request.files.add(
+      http.MultipartFile.fromBytes('file', imageBytes, filename: filename),
+    );
 
-      final streamedResponse = await request.send().timeout(
+    final http.StreamedResponse streamedResponse;
+    try {
+      streamedResponse = await request.send().timeout(
         const Duration(seconds: 35),
       );
-      final response = await http.Response.fromStream(streamedResponse);
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final List rawItems = data['items'] ?? [];
-        return rawItems
-            .map((item) => ReceiptScannedItem.fromMap(item))
-            .toList();
-      } else {
-        throw Exception('Receipt OCR failed with code: ${response.statusCode}');
-      }
     } catch (e) {
-      debugPrint(
-        '[ApiService] Backend receipt OCR failed: $e. Using simulated receipt items.',
+      throw Exception(
+        'Could not reach receipt OCR backend at $_baseUrl. Make sure the backend server is running ($e).',
       );
-      return _generateSimulatedReceiptItems();
     }
+
+    final response = await http.Response.fromStream(streamedResponse);
+
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body);
+      final List rawItems = data['items'] ?? [];
+      return rawItems
+          .map((item) => ReceiptScannedItem.fromMap(Map<String, dynamic>.from(item)))
+          .toList();
+    }
+
+    String detail = 'Receipt OCR failed (HTTP ${response.statusCode}).';
+    try {
+      final errorBody = jsonDecode(response.body);
+      if (errorBody is Map && errorBody['detail'] != null) {
+        detail = errorBody['detail'].toString();
+      }
+    } catch (_) {
+      // Keep default HTTP status message when response body is not JSON.
+    }
+    throw Exception(detail);
   }
 
-  // --- Clientside & Serverside Portion Scaling & Stock Checking ---
+  // --- Portion Scaling & Stock Checking (Module 3) ---
+  // The logic lives in StockCalculator so it can be unit-tested.
   List<IngredientStockStatus> checkStock({
     required Recipe recipe,
     required int targetServings,
     required List<PantryItem> pantryItems,
   }) {
-    final scaleFactor =
-        targetServings /
-        (recipe.defaultServings > 0 ? recipe.defaultServings : 2);
-    final List<IngredientStockStatus> results = [];
-
-    // Map pantry for fast case-insensitive lookup
-    final Map<String, PantryItem> pantryMap = {};
-    for (final p in pantryItems) {
-      pantryMap[p.normalizedName] = p;
-    }
-
-    for (final ing in recipe.ingredients) {
-      final scaledAmount = double.parse(
-        (ing.amount * scaleFactor).toStringAsFixed(1),
-      );
-      final normName = ing.name.toLowerCase().trim();
-
-      // Find matching item
-      PantryItem? match;
-      if (pantryMap.containsKey(normName)) {
-        match = pantryMap[normName];
-      } else {
-        for (final entry in pantryMap.entries) {
-          if (entry.key.contains(normName) || normName.contains(entry.key)) {
-            match = entry.value;
-            break;
-          }
-        }
-      }
-
-      if (match == null) {
-        // Missing entirely \u00d7
-        results.add(
-          IngredientStockStatus(
-            ingredientName: ing.name,
-            requiredAmount: scaledAmount,
-            requiredUnit: ing.unit,
-            pantryAmount: 0.0,
-            pantryUnit: ing.unit,
-            badgeType: StockBadgeType.missing,
-            difference: -scaledAmount,
-          ),
-        );
-      } else {
-        final pQty = match.quantity;
-        final convertedPantry = UnitConverter.convert(
-          pQty,
-          match.unit,
-          ing.unit,
-        );
-        final isUnitMismatch = convertedPantry == null;
-        final effectivePantry = convertedPantry ?? 0.0;
-        final diff = double.parse(
-          (effectivePantry - scaledAmount).toStringAsFixed(2),
-        );
-
-        StockBadgeType badge;
-        if (isUnitMismatch) {
-          badge = StockBadgeType.insufficient; // ! cannot auto-convert units
-        } else if (effectivePantry >= scaledAmount) {
-          badge = StockBadgeType.adequate; // \u2713
-        } else if (effectivePantry > 0) {
-          badge = StockBadgeType.insufficient; // !
-        } else {
-          badge = StockBadgeType.missing; // \u00d7
-        }
-
-        results.add(
-          IngredientStockStatus(
-            ingredientName: ing.name,
-            requiredAmount: scaledAmount,
-            requiredUnit: ing.unit,
-            pantryAmount: pQty,
-            pantryUnit: match.unit,
-            badgeType: badge,
-            difference: diff,
-            isUnitMismatch: isUnitMismatch,
-          ),
-        );
-      }
-    }
-
-    return results;
+    return StockCalculator.check(
+      recipe: recipe,
+      targetServings: targetServings,
+      pantryItems: pantryItems,
+    );
   }
 
   // Realistic mock data if testing without live server
@@ -179,7 +112,7 @@ class ApiService {
         url.toLowerCase().contains('spaghetti');
     return Recipe(
       id: const Uuid().v4(),
-      userId: 'user',
+      userId: '00000000-0000-0000-0000-000000000001',
       title: isPasta
           ? 'Garlic Butter Spaghetti Aglio e Olio'
           : 'Crispy Garlic Honey Glazed Chicken',
@@ -287,45 +220,5 @@ class ApiService {
       ],
       createdAt: DateTime.now(),
     );
-  }
-
-  List<ReceiptScannedItem> _generateSimulatedReceiptItems() {
-    return [
-      ReceiptScannedItem(
-        name: 'Chicken Breast Fillet',
-        quantity: 600.0,
-        unit: 'g',
-        category: 'Meat & Seafood',
-        estimatedPrice: 12.90,
-      ),
-      ReceiptScannedItem(
-        name: 'Fresh Garlic Bulb',
-        quantity: 5.0,
-        unit: 'cloves',
-        category: 'Produce',
-        estimatedPrice: 2.50,
-      ),
-      ReceiptScannedItem(
-        name: 'Yellow Onions (Net)',
-        quantity: 3.0,
-        unit: 'pcs',
-        category: 'Produce',
-        estimatedPrice: 3.20,
-      ),
-      ReceiptScannedItem(
-        name: 'Extra Virgin Olive Oil 500ml',
-        quantity: 500.0,
-        unit: 'ml',
-        category: 'Pantry & Dry Goods',
-        estimatedPrice: 22.00,
-      ),
-      ReceiptScannedItem(
-        name: 'Farm Fresh Eggs (10s)',
-        quantity: 10.0,
-        unit: 'pcs',
-        category: 'Dairy & Eggs',
-        estimatedPrice: 7.50,
-      ),
-    ];
   }
 }

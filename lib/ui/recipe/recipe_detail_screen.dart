@@ -393,7 +393,7 @@ class _IngredientStockCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                '${status.requiredAmount} ${status.requiredUnit}',
+                '${formatAmount(status.requiredAmount)} ${status.requiredUnit}',
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
               ),
             ),
