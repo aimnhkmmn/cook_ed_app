@@ -3,9 +3,19 @@
 import 'package:flutter/material.dart';
 
 enum StockBadgeType {
-  adequate,     // \u2713 Checkmark (Green)
+  adequate,     // ✓ Checkmark (Green)
   insufficient, // ! Exclamation (Amber)
-  missing       // \u00d7 Cross (Red)
+  missing,      // × Cross (Red)
+  unitMismatch  // ? Units cannot be compared (Grey), e.g. pantry has pcs but recipe needs g
+}
+
+/// Formats 400.0 -> "400", 2.5 -> "2.5", 0.25 -> "0.25" (no trailing zeros).
+String formatAmount(double value) {
+  var text = value.toStringAsFixed(2);
+  if (text.contains('.')) {
+    text = text.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  }
+  return text == '-0' ? '0' : text;
 }
 
 class IngredientStockStatus {
@@ -35,6 +45,8 @@ class IngredientStockStatus {
         return '!';
       case StockBadgeType.missing:
         return '×';
+      case StockBadgeType.unitMismatch:
+        return '?';
     }
   }
 
@@ -46,6 +58,8 @@ class IngredientStockStatus {
         return const Color(0xFFF59E0B); // Amber
       case StockBadgeType.missing:
         return const Color(0xFFEF4444); // Red
+      case StockBadgeType.unitMismatch:
+        return const Color(0xFF94A3B8); // Grey
     }
   }
 
@@ -57,17 +71,21 @@ class IngredientStockStatus {
         return 'Insufficient';
       case StockBadgeType.missing:
         return 'Missing';
+      case StockBadgeType.unitMismatch:
+        return 'Check units';
     }
   }
 
   String get description {
     switch (badgeType) {
       case StockBadgeType.adequate:
-        return 'In stock: $pantryAmount $pantryUnit (Needs $requiredAmount $requiredUnit)';
+        return 'In stock: ${formatAmount(pantryAmount)} $pantryUnit (Needs ${formatAmount(requiredAmount)} $requiredUnit)';
       case StockBadgeType.insufficient:
-        return 'Only $pantryAmount $pantryUnit in stock (Short by ${(-difference).toStringAsFixed(1)} $requiredUnit)';
+        return 'Only ${formatAmount(pantryAmount)} $pantryUnit in stock (Short by ${formatAmount(-difference)} $requiredUnit)';
       case StockBadgeType.missing:
-        return '0 in pantry (Needs $requiredAmount $requiredUnit)';
+        return '0 in pantry (Needs ${formatAmount(requiredAmount)} $requiredUnit)';
+      case StockBadgeType.unitMismatch:
+        return 'Pantry has ${formatAmount(pantryAmount)} $pantryUnit but recipe needs ${formatAmount(requiredAmount)} $requiredUnit - check manually';
     }
   }
 }

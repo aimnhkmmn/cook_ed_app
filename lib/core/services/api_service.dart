@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
+import 'stock_calculator.dart';
 import '../../models/recipe.dart';
 import '../../models/ingredient.dart';
 import '../../models/cooking_step.dart';
@@ -80,83 +81,18 @@ class ApiService {
     }
   }
 
-  // --- Clientside & Serverside Portion Scaling & Stock Checking ---
+  // --- Portion Scaling & Stock Checking (Module 3) ---
+  // The logic lives in StockCalculator so it can be unit-tested.
   List<IngredientStockStatus> checkStock({
     required Recipe recipe,
     required int targetServings,
     required List<PantryItem> pantryItems,
   }) {
-    final scaleFactor =
-        targetServings /
-        (recipe.defaultServings > 0 ? recipe.defaultServings : 2);
-    final List<IngredientStockStatus> results = [];
-
-    // Map pantry for fast case-insensitive lookup
-    final Map<String, PantryItem> pantryMap = {};
-    for (final p in pantryItems) {
-      pantryMap[p.normalizedName] = p;
-    }
-
-    for (final ing in recipe.ingredients) {
-      final scaledAmount = double.parse(
-        (ing.amount * scaleFactor).toStringAsFixed(1),
-      );
-      final normName = ing.name.toLowerCase().trim();
-
-      // Find matching item
-      PantryItem? match;
-      if (pantryMap.containsKey(normName)) {
-        match = pantryMap[normName];
-      } else {
-        for (final entry in pantryMap.entries) {
-          if (entry.key.contains(normName) || normName.contains(entry.key)) {
-            match = entry.value;
-            break;
-          }
-        }
-      }
-
-      if (match == null) {
-        // Missing entirely \u00d7
-        results.add(
-          IngredientStockStatus(
-            ingredientName: ing.name,
-            requiredAmount: scaledAmount,
-            requiredUnit: ing.unit,
-            pantryAmount: 0.0,
-            pantryUnit: ing.unit,
-            badgeType: StockBadgeType.missing,
-            difference: -scaledAmount,
-          ),
-        );
-      } else {
-        final pQty = match.quantity;
-        final diff = double.parse((pQty - scaledAmount).toStringAsFixed(1));
-
-        StockBadgeType badge;
-        if (pQty >= scaledAmount) {
-          badge = StockBadgeType.adequate; // \u2713
-        } else if (pQty > 0) {
-          badge = StockBadgeType.insufficient; // !
-        } else {
-          badge = StockBadgeType.missing; // \u00d7
-        }
-
-        results.add(
-          IngredientStockStatus(
-            ingredientName: ing.name,
-            requiredAmount: scaledAmount,
-            requiredUnit: ing.unit,
-            pantryAmount: pQty,
-            pantryUnit: match.unit,
-            badgeType: badge,
-            difference: diff,
-          ),
-        );
-      }
-    }
-
-    return results;
+    return StockCalculator.check(
+      recipe: recipe,
+      targetServings: targetServings,
+      pantryItems: pantryItems,
+    );
   }
 
   // Realistic mock data if testing without live server

@@ -96,7 +96,7 @@ class AppProvider extends ChangeNotifier {
   }
 
   void setTargetServings(int servings) {
-    if (servings > 0 && servings <= 50) {
+    if (servings > 0 && servings <= 30) {
       _targetServings = servings;
       notifyListeners();
     }
