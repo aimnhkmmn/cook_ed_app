@@ -219,6 +219,7 @@ class SupabaseService {
         email: email,
         password: password,
         data: {'full_name': cleanedName},
+        emailRedirectTo: kIsWeb ? null : 'io.supabase.cooked://login-callback/',
       );
     } else {
       _demoSignedIn = true;
