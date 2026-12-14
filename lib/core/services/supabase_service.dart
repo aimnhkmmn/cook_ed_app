@@ -490,24 +490,44 @@ class SupabaseService {
     try {
       final res = await _client!
           .from('household_members')
-          .select('household_id, user_id, role, profiles(email, full_name)')
+          .select('household_id, user_id, role')
           .eq('household_id', householdId);
-      return (res as List)
-          .map((row) => HouseholdMember.fromMap(Map<String, dynamic>.from(row)))
+      final rows = (res as List)
+          .map((row) => Map<String, dynamic>.from(row))
           .toList();
-    } catch (e) {
-      // Fallback if foreign key join to profiles isn't configured
-      try {
-        final res = await _client!
-            .from('household_members')
-            .select('household_id, user_id, role')
-            .eq('household_id', householdId);
-        return (res as List)
-            .map((row) => HouseholdMember.fromMap(Map<String, dynamic>.from(row)))
-            .toList();
-      } catch (_) {
-        return [];
+
+      final userIds = rows
+          .map((r) => r['user_id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+
+      final Map<String, Map<String, dynamic>> profileMap = {};
+      if (userIds.isNotEmpty) {
+        try {
+          final profiles = await _client!
+              .from('profiles')
+              .select('id, email, full_name')
+              .inFilter('id', userIds);
+          for (final p in (profiles as List)) {
+            final pm = Map<String, dynamic>.from(p);
+            final pid = pm['id']?.toString();
+            if (pid != null) profileMap[pid] = pm;
+          }
+        } catch (e) {
+          debugPrint('[SupabaseService] Profile lookup for members skipped: $e');
+        }
       }
+
+      return rows.map((row) {
+        final uid = row['user_id']?.toString();
+        if (uid != null && profileMap.containsKey(uid)) {
+          row['profiles'] = profileMap[uid];
+        }
+        return HouseholdMember.fromMap(row);
+      }).toList();
+    } catch (e) {
+      debugPrint('[SupabaseService] Could not fetch household members: $e');
+      return [];
     }
   }
 

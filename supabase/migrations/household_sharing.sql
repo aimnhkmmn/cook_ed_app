@@ -5,6 +5,15 @@
 -- Safe to run on an existing Supabase project (idempotent).
 -- ==============================================================================
 
+-- 0. Ensure all existing auth.users have a matching row in public.profiles
+INSERT INTO public.profiles (id, email, full_name)
+SELECT
+    id,
+    email,
+    COALESCE(raw_user_meta_data->>'full_name', split_part(email, '@', 1))
+FROM auth.users
+ON CONFLICT (id) DO NOTHING;
+
 -- 1. Create households table
 CREATE TABLE IF NOT EXISTS public.households (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -39,6 +48,7 @@ RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
+SET search_path = public
 AS $$
     SELECT EXISTS (
         SELECT 1
@@ -122,6 +132,7 @@ CREATE OR REPLACE FUNCTION public.join_household_by_code(p_invite_code TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     v_user_id UUID := auth.uid();
@@ -170,6 +181,7 @@ CREATE OR REPLACE FUNCTION public.deduct_pantry_stock(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     item RECORD;
@@ -262,3 +274,13 @@ BEGIN
     );
 END;
 $$;
+
+-- 11. Harden function execution permissions (authenticated only; no anon access)
+REVOKE ALL ON FUNCTION public.is_household_member(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_household_member(UUID) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.join_household_by_code(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.join_household_by_code(TEXT) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) TO authenticated;
