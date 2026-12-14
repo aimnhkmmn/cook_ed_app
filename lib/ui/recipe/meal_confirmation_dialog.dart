@@ -148,7 +148,7 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
                               ),
                             ),
                             Text(
-                              '-${widget.stockStatusList[i].requiredAmount} ${widget.stockStatusList[i].requiredUnit}',
+                              '-${formatAmount(widget.stockStatusList[i].requiredAmount)} ${widget.stockStatusList[i].requiredUnit}',
                               style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
