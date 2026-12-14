@@ -18,9 +18,9 @@ def get_gemini_client():
     return genai.Client(api_key=api_key)
 
 def _call_gemini_json_with_fallback(client, contents, temperature: float = 0.2):
-    preferred_model = settings.GEMINI_MODEL or "gemini-3.8-flash"
+    preferred_model = settings.GEMINI_MODEL or "gemini-2.5-flash"
     models_to_try = [preferred_model]
-    for fallback in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"]:
+    for fallback in ["gemini-2.5-flash", "gemini-2.0-flash"]:
         if fallback not in models_to_try:
             models_to_try.append(fallback)
 
@@ -93,9 +93,18 @@ Return ONLY valid JSON matching this schema:
     contents = []
     # If audio is available and transcript was empty, attach the audio file directly to Gemini!
     if not transcript and audio_path and os.path.exists(audio_path):
+        ext = os.path.splitext(audio_path)[1].lower()
+        audio_mime_map = {
+            ".mp3": "audio/mp3",
+            ".m4a": "audio/mp4",
+            ".wav": "audio/wav",
+            ".webm": "audio/webm",
+            ".opus": "audio/ogg",
+        }
+        audio_mime = audio_mime_map.get(ext, "audio/mp3")
         with open(audio_path, "rb") as f:
             audio_bytes = f.read()
-            contents.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/mp3"))
+            contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime))
         contents.append(prompt)
     else:
         contents.append(prompt)

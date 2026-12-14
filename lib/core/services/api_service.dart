@@ -53,32 +53,42 @@ class ApiService {
     String filename = 'receipt.jpg',
   }) async {
     final endpoint = Uri.parse('$_baseUrl/api/receipt/scan');
-    try {
-      final request = http.MultipartRequest('POST', endpoint);
-      request.files.add(
-        http.MultipartFile.fromBytes('file', imageBytes, filename: filename),
-      );
+    final request = http.MultipartRequest('POST', endpoint);
+    request.files.add(
+      http.MultipartFile.fromBytes('file', imageBytes, filename: filename),
+    );
 
-      final streamedResponse = await request.send().timeout(
+    final http.StreamedResponse streamedResponse;
+    try {
+      streamedResponse = await request.send().timeout(
         const Duration(seconds: 35),
       );
-      final response = await http.Response.fromStream(streamedResponse);
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final List rawItems = data['items'] ?? [];
-        return rawItems
-            .map((item) => ReceiptScannedItem.fromMap(item))
-            .toList();
-      } else {
-        throw Exception('Receipt OCR failed with code: ${response.statusCode}');
-      }
     } catch (e) {
-      debugPrint(
-        '[ApiService] Backend receipt OCR failed: $e. Using simulated receipt items.',
+      throw Exception(
+        'Could not reach receipt OCR backend at $_baseUrl. Make sure the backend server is running ($e).',
       );
-      return _generateSimulatedReceiptItems();
     }
+
+    final response = await http.Response.fromStream(streamedResponse);
+
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body);
+      final List rawItems = data['items'] ?? [];
+      return rawItems
+          .map((item) => ReceiptScannedItem.fromMap(Map<String, dynamic>.from(item)))
+          .toList();
+    }
+
+    String detail = 'Receipt OCR failed (HTTP ${response.statusCode}).';
+    try {
+      final errorBody = jsonDecode(response.body);
+      if (errorBody is Map && errorBody['detail'] != null) {
+        detail = errorBody['detail'].toString();
+      }
+    } catch (_) {
+      // Keep default HTTP status message when response body is not JSON.
+    }
+    throw Exception(detail);
   }
 
   // --- Portion Scaling & Stock Checking (Module 3) ---
@@ -102,7 +112,7 @@ class ApiService {
         url.toLowerCase().contains('spaghetti');
     return Recipe(
       id: const Uuid().v4(),
-      userId: 'user',
+      userId: '00000000-0000-0000-0000-000000000001',
       title: isPasta
           ? 'Garlic Butter Spaghetti Aglio e Olio'
           : 'Crispy Garlic Honey Glazed Chicken',
@@ -210,45 +220,5 @@ class ApiService {
       ],
       createdAt: DateTime.now(),
     );
-  }
-
-  List<ReceiptScannedItem> _generateSimulatedReceiptItems() {
-    return [
-      ReceiptScannedItem(
-        name: 'Chicken Breast Fillet',
-        quantity: 600.0,
-        unit: 'g',
-        category: 'Meat & Seafood',
-        estimatedPrice: 12.90,
-      ),
-      ReceiptScannedItem(
-        name: 'Fresh Garlic Bulb',
-        quantity: 5.0,
-        unit: 'cloves',
-        category: 'Produce',
-        estimatedPrice: 2.50,
-      ),
-      ReceiptScannedItem(
-        name: 'Yellow Onions (Net)',
-        quantity: 3.0,
-        unit: 'pcs',
-        category: 'Produce',
-        estimatedPrice: 3.20,
-      ),
-      ReceiptScannedItem(
-        name: 'Extra Virgin Olive Oil 500ml',
-        quantity: 500.0,
-        unit: 'ml',
-        category: 'Pantry & Dry Goods',
-        estimatedPrice: 22.00,
-      ),
-      ReceiptScannedItem(
-        name: 'Farm Fresh Eggs (10s)',
-        quantity: 10.0,
-        unit: 'pcs',
-        category: 'Dairy & Eggs',
-        estimatedPrice: 7.50,
-      ),
-    ];
   }
 }

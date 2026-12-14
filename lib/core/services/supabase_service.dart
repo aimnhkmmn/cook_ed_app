@@ -1,11 +1,25 @@
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
+import '../../models/household.dart';
 import '../../models/pantry_item.dart';
 import '../../models/recipe.dart';
 import '../../models/ingredient.dart';
 import '../../models/cooking_step.dart';
+
+class PantrySaveSummary {
+  final int addedCount;
+  final int mergedCount;
+
+  const PantrySaveSummary({
+    required this.addedCount,
+    required this.mergedCount,
+  });
+
+  int get totalProcessed => addedCount + mergedCount;
+}
 
 class SupabaseService {
   static final SupabaseService _instance = SupabaseService._internal();
@@ -15,22 +29,60 @@ class SupabaseService {
   SupabaseClient? _client;
   bool _isInitialized = false;
 
-  // In-memory demo store for testing without live Supabase credentials
+  // Offline demo fallback state (only used if Supabase credentials are placeholders or unreachable)
   final List<PantryItem> _mockPantry = [];
   final List<Recipe> _mockRecipes = [];
-  String? _demoUserId = 'demo-user-123';
-  String? _demoEmail = 'chef@cook-ed.app';
+  bool _demoSignedIn = false;
+  String? _demoUserId;
+  String? _demoEmail;
+  String? _demoFullName;
+  Household? _demoHousehold;
 
-  bool get isLiveSupabase => _isInitialized && _client != null;
-  String? get currentUserId => isLiveSupabase ? _client?.auth.currentUser?.id : _demoUserId;
-  String? get currentUserEmail => isLiveSupabase ? _client?.auth.currentUser?.email : _demoEmail;
+  static const Map<String, double> _massToGrams = {
+    'mg': 0.001,
+    'g': 1.0,
+    'kg': 1000.0,
+    'oz': 28.3495,
+    'lb': 453.592,
+  };
+
+  static const Map<String, double> _volumeToMl = {
+    'ml': 1.0,
+    'l': 1000.0,
+    'tsp': 5.0,
+    'tbsp': 15.0,
+    'cup': 240.0,
+  };
+
+  bool get _hasClient => _isInitialized && _client != null;
+  bool get isSupabaseConfigured => _hasClient;
+  bool get isLiveSupabase => _hasClient && _client!.auth.currentUser != null;
+  bool get isAuthenticated => _hasClient ? _client!.auth.currentUser != null : _demoSignedIn;
+
+  String? get currentUserId =>
+      _hasClient ? _client!.auth.currentUser?.id : (_demoSignedIn ? _demoUserId : null);
+  String? get currentUserEmail =>
+      _hasClient ? _client!.auth.currentUser?.email : (_demoSignedIn ? _demoEmail : null);
+  String? get currentUserFallbackName {
+    if (_hasClient) {
+      final meta = _client!.auth.currentUser?.userMetadata;
+      final metaName = meta?['full_name']?.toString().trim();
+      if (metaName != null && metaName.isNotEmpty) return metaName;
+      return currentUserEmail?.split('@').first;
+    }
+    return _demoFullName ?? _demoEmail?.split('@').first;
+  }
+
+  Stream<AuthState>? get authStateChanges => _client?.auth.onAuthStateChange;
 
   Future<void> initialize({String? customUrl, String? customKey}) async {
+    if (_isInitialized) return;
+
     final url = customUrl ?? AppConstants.supabaseUrl;
     final anonKey = customKey ?? AppConstants.supabaseAnonKey;
 
     if (url.contains('your-project') || anonKey.contains('your-anon-key')) {
-      debugPrint('[SupabaseService] Using Mock / Offline Demo Mode.');
+      debugPrint('[SupabaseService] Placeholder credentials — using Offline Demo Mode.');
       _initMockData();
       return;
     }
@@ -42,7 +94,7 @@ class SupabaseService {
       );
       _client = Supabase.instance.client;
       _isInitialized = true;
-      debugPrint('[SupabaseService] Connected to live Supabase project: $url');
+      debugPrint('[SupabaseService] Connected to Supabase project: $url');
     } catch (e) {
       debugPrint('[SupabaseService] Live connection failed ($e). Falling back to Offline Demo Mode.');
       _initMockData();
@@ -52,19 +104,21 @@ class SupabaseService {
   void _initMockData() {
     if (_mockPantry.isNotEmpty) return;
     final now = DateTime.now();
+    final demoUid = _demoUserId ?? '00000000-0000-0000-0000-000000000001';
     _mockPantry.addAll([
       PantryItem(
         id: const Uuid().v4(),
-        userId: _demoUserId!,
+        userId: demoUid,
         name: 'Chicken Breast',
         category: 'Meat & Seafood',
         quantity: 800.0,
         unit: 'g',
+        expiryDate: now.add(const Duration(days: 2)),
         createdAt: now,
       ),
       PantryItem(
         id: const Uuid().v4(),
-        userId: _demoUserId!,
+        userId: demoUid,
         name: 'Garlic',
         category: 'Produce',
         quantity: 10.0,
@@ -73,7 +127,7 @@ class SupabaseService {
       ),
       PantryItem(
         id: const Uuid().v4(),
-        userId: _demoUserId!,
+        userId: demoUid,
         name: 'Yellow Onion',
         category: 'Produce',
         quantity: 3.0,
@@ -82,7 +136,7 @@ class SupabaseService {
       ),
       PantryItem(
         id: const Uuid().v4(),
-        userId: _demoUserId!,
+        userId: demoUid,
         name: 'Olive Oil',
         category: 'Pantry & Dry Goods',
         quantity: 500.0,
@@ -91,46 +145,29 @@ class SupabaseService {
       ),
       PantryItem(
         id: const Uuid().v4(),
-        userId: _demoUserId!,
-        name: 'Soy Sauce',
-        category: 'Pantry & Dry Goods',
-        quantity: 300.0,
-        unit: 'ml',
-        createdAt: now,
-      ),
-      PantryItem(
-        id: const Uuid().v4(),
-        userId: _demoUserId!,
+        userId: demoUid,
         name: 'Eggs',
         category: 'Dairy & Eggs',
         quantity: 12.0,
         unit: 'pcs',
+        expiryDate: now.add(const Duration(days: 6)),
         createdAt: now,
       ),
       PantryItem(
         id: const Uuid().v4(),
-        userId: _demoUserId!,
+        userId: demoUid,
         name: 'Heavy Cream',
         category: 'Dairy & Eggs',
         quantity: 150.0,
         unit: 'ml',
-        createdAt: now,
-      ),
-      PantryItem(
-        id: const Uuid().v4(),
-        userId: _demoUserId!,
-        name: 'Black Pepper',
-        category: 'Spices & Seasonings',
-        quantity: 50.0,
-        unit: 'g',
+        expiryDate: now.subtract(const Duration(days: 1)),
         createdAt: now,
       ),
     ]);
 
-    // Seed sample ingested recipe
     _mockRecipes.add(Recipe(
       id: const Uuid().v4(),
-      userId: _demoUserId!,
+      userId: demoUid,
       title: 'Creamy Garlic Butter Chicken',
       description: 'Quick viral TikTok weeknight skillet dinner with rich garlic sauce.',
       videoUrl: 'https://www.tiktok.com/@quickcooking/video/723456789',
@@ -156,37 +193,88 @@ class SupabaseService {
     ));
   }
 
-  // --- Auth Operations ---
+  // --- Auth & Profile Operations ---
   Future<void> signIn({required String email, required String password}) async {
-    if (isLiveSupabase) {
+    if (_hasClient) {
       await _client!.auth.signInWithPassword(email: email, password: password);
     } else {
+      _demoSignedIn = true;
       _demoEmail = email;
-      _demoUserId = 'user_${email.hashCode}';
+      _demoUserId = '00000000-0000-0000-0000-000000000001';
+      _demoFullName = email.split('@').first;
+      _initMockData();
     }
   }
 
-  Future<void> signUp({required String email, required String password, String? fullName}) async {
-    if (isLiveSupabase) {
+  Future<void> signUp({
+    required String email,
+    required String password,
+    String? fullName,
+  }) async {
+    final cleanedName = (fullName != null && fullName.trim().isNotEmpty)
+        ? fullName.trim()
+        : email.split('@').first;
+    if (_hasClient) {
       await _client!.auth.signUp(
         email: email,
         password: password,
-        data: {'full_name': fullName ?? email.split('@').first},
+        data: {'full_name': cleanedName},
       );
     } else {
+      _demoSignedIn = true;
       _demoEmail = email;
-      _demoUserId = 'user_${email.hashCode}';
+      _demoUserId = '00000000-0000-0000-0000-000000000001';
+      _demoFullName = cleanedName;
+      _initMockData();
     }
   }
 
   Future<void> signOut() async {
-    if (isLiveSupabase) {
+    if (_hasClient) {
       await _client!.auth.signOut();
     } else {
+      _demoSignedIn = false;
       _demoUserId = null;
       _demoEmail = null;
+      _demoFullName = null;
     }
   }
+
+  Future<String?> fetchProfileFullName() async {
+    if (isLiveSupabase && currentUserId != null) {
+      try {
+        final res = await _client!
+            .from('profiles')
+            .select('full_name')
+            .eq('id', currentUserId!)
+            .maybeSingle();
+        final fullName = res?['full_name']?.toString().trim();
+        if (fullName != null && fullName.isNotEmpty) {
+          return fullName;
+        }
+      } catch (e) {
+        debugPrint('[SupabaseService] Could not fetch profile row: $e');
+      }
+    }
+    return currentUserFallbackName;
+  }
+
+  // --- Unit Conversion Helper for Duplicate Merging ---
+  double? _convertUnit(double amount, String fromUnit, String toUnit) {
+    final f = fromUnit.trim().toLowerCase();
+    final t = toUnit.trim().toLowerCase();
+    if (f == t) return amount;
+
+    if (_massToGrams.containsKey(f) && _massToGrams.containsKey(t)) {
+      return (amount * _massToGrams[f]!) / _massToGrams[t]!;
+    }
+    if (_volumeToMl.containsKey(f) && _volumeToMl.containsKey(t)) {
+      return (amount * _volumeToMl[f]!) / _volumeToMl[t]!;
+    }
+    return null;
+  }
+
+  double _roundQty(double value) => double.parse(value.toStringAsFixed(2));
 
   // --- Pantry CRUD Operations ---
   Future<List<PantryItem>> fetchPantryItems() async {
@@ -202,23 +290,45 @@ class SupabaseService {
   }
 
   Future<void> addPantryItem(PantryItem item) async {
+    final uid = currentUserId;
+    if (isLiveSupabase && uid == null) {
+      throw Exception('Please sign in before saving pantry items.');
+    }
+    final normalized = item.copyWith(
+      id: item.id.isNotEmpty ? item.id : const Uuid().v4(),
+      userId: uid ?? '00000000-0000-0000-0000-000000000001',
+    );
     if (isLiveSupabase) {
-      await _client!.from('pantry_items').insert(item.toMap());
+      await _client!.from('pantry_items').insert(normalized.toMap());
     } else {
-      _mockPantry.add(item);
+      _mockPantry.add(normalized);
+    }
+  }
+
+  Future<void> updatePantryItem(PantryItem item) async {
+    if (isLiveSupabase) {
+      await _client!
+          .from('pantry_items')
+          .update(item.toUpdateMap())
+          .eq('id', item.id);
+    } else {
+      final index = _mockPantry.indexWhere((i) => i.id == item.id);
+      if (index != -1) {
+        _mockPantry[index] = item;
+      }
     }
   }
 
   Future<void> updatePantryQuantity(String itemId, double newQuantity) async {
     if (isLiveSupabase) {
       await _client!.from('pantry_items').update({
-        'quantity': newQuantity,
+        'quantity': _roundQty(newQuantity),
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', itemId);
     } else {
       final index = _mockPantry.indexWhere((i) => i.id == itemId);
       if (index != -1) {
-        _mockPantry[index] = _mockPantry[index].copyWith(quantity: newQuantity);
+        _mockPantry[index] = _mockPantry[index].copyWith(quantity: _roundQty(newQuantity));
       }
     }
   }
@@ -231,12 +341,276 @@ class SupabaseService {
     }
   }
 
-  Future<void> batchAddPantryItems(List<PantryItem> items) async {
-    if (isLiveSupabase) {
-      await _client!.from('pantry_items').insert(items.map((i) => i.toMap()).toList());
-    } else {
-      _mockPantry.addAll(items);
+  /// Adds [incoming] items while merging duplicates (same normalized name + compatible unit)
+  /// both within the incoming batch and against existing pantry inventory.
+  Future<PantrySaveSummary> upsertOrMergePantryItems(List<PantryItem> incoming) async {
+    final uid = currentUserId;
+    if (isLiveSupabase && uid == null) {
+      throw Exception('Please sign in before saving pantry items.');
     }
+    final effectiveUid = uid ?? '00000000-0000-0000-0000-000000000001';
+
+    final existing = List<PantryItem>.from(await fetchPantryItems());
+    final List<PantryItem> toInsert = [];
+    final Map<String, PantryItem> toUpdateById = {};
+
+    int addedCount = 0;
+    int mergedCount = 0;
+
+    for (final rawItem in incoming) {
+      final item = rawItem.copyWith(
+        id: rawItem.id.isNotEmpty ? rawItem.id : const Uuid().v4(),
+        userId: effectiveUid,
+        name: rawItem.name.trim(),
+      );
+      if (item.name.isEmpty) continue;
+
+      // 1. Check existing persisted pantry items for a matching normalized name + compatible unit
+      int existingIdx = -1;
+      double? convertedToExisting;
+      for (int i = 0; i < existing.length; i++) {
+        if (existing[i].normalizedName == item.normalizedName) {
+          final converted = _convertUnit(item.quantity, item.unit, existing[i].unit);
+          if (converted != null) {
+            existingIdx = i;
+            convertedToExisting = converted;
+            break;
+          }
+        }
+      }
+
+      if (existingIdx != -1 && convertedToExisting != null) {
+        final target = existing[existingIdx];
+        final merged = target.copyWith(
+          quantity: _roundQty(target.quantity + convertedToExisting),
+          expiryDate: item.expiryDate ?? target.expiryDate,
+        );
+        existing[existingIdx] = merged;
+        toUpdateById[merged.id] = merged;
+        mergedCount++;
+        continue;
+      }
+
+      // 2. Check items already queued for insertion in this same batch
+      int batchIdx = -1;
+      double? convertedToBatch;
+      for (int i = 0; i < toInsert.length; i++) {
+        if (toInsert[i].normalizedName == item.normalizedName) {
+          final converted = _convertUnit(item.quantity, item.unit, toInsert[i].unit);
+          if (converted != null) {
+            batchIdx = i;
+            convertedToBatch = converted;
+            break;
+          }
+        }
+      }
+
+      if (batchIdx != -1 && convertedToBatch != null) {
+        final target = toInsert[batchIdx];
+        toInsert[batchIdx] = target.copyWith(
+          quantity: _roundQty(target.quantity + convertedToBatch),
+          expiryDate: item.expiryDate ?? target.expiryDate,
+        );
+        mergedCount++;
+        continue;
+      }
+
+      // 3. New distinct item
+      toInsert.add(item);
+      addedCount++;
+    }
+
+    // Persist updates and inserts
+    for (final updated in toUpdateById.values) {
+      await updatePantryItem(updated);
+    }
+    if (toInsert.isNotEmpty) {
+      if (isLiveSupabase) {
+        await _client!
+            .from('pantry_items')
+            .insert(toInsert.map((i) => i.toMap()).toList());
+      } else {
+        _mockPantry.addAll(toInsert);
+      }
+    }
+
+    return PantrySaveSummary(addedCount: addedCount, mergedCount: mergedCount);
+  }
+
+  Future<void> batchAddPantryItems(List<PantryItem> items) async {
+    await upsertOrMergePantryItems(items);
+  }
+
+  // --- Household Sharing Operations ---
+  String _generateInviteCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rand = Random.secure();
+    return List.generate(6, (_) => chars[rand.nextInt(chars.length)]).join();
+  }
+
+  Future<Household?> fetchCurrentHousehold() async {
+    if (!isLiveSupabase) {
+      return _demoHousehold;
+    }
+    final uid = currentUserId;
+    if (uid == null) return null;
+
+    try {
+      final membership = await _client!
+          .from('household_members')
+          .select('household_id, households(*)')
+          .eq('user_id', uid)
+          .limit(1)
+          .maybeSingle();
+      if (membership == null || membership['households'] == null) {
+        return null;
+      }
+      return Household.fromMap(Map<String, dynamic>.from(membership['households']));
+    } catch (e) {
+      debugPrint('[SupabaseService] Household lookup skipped/unavailable: $e');
+      return null;
+    }
+  }
+
+  Future<List<HouseholdMember>> fetchHouseholdMembers(String householdId) async {
+    if (!isLiveSupabase) {
+      if (_demoHousehold == null || _demoHousehold!.id != householdId) return [];
+      return [
+        HouseholdMember(
+          householdId: householdId,
+          userId: currentUserId ?? 'demo',
+          role: 'owner',
+          email: currentUserEmail,
+          fullName: _demoFullName ?? 'Demo Chef',
+        ),
+      ];
+    }
+
+    try {
+      final res = await _client!
+          .from('household_members')
+          .select('household_id, user_id, role, profiles(email, full_name)')
+          .eq('household_id', householdId);
+      return (res as List)
+          .map((row) => HouseholdMember.fromMap(Map<String, dynamic>.from(row)))
+          .toList();
+    } catch (e) {
+      // Fallback if foreign key join to profiles isn't configured
+      try {
+        final res = await _client!
+            .from('household_members')
+            .select('household_id, user_id, role')
+            .eq('household_id', householdId);
+        return (res as List)
+            .map((row) => HouseholdMember.fromMap(Map<String, dynamic>.from(row)))
+            .toList();
+      } catch (_) {
+        return [];
+      }
+    }
+  }
+
+  Future<Household> createHousehold(String name) async {
+    final cleanedName = name.trim();
+    if (cleanedName.isEmpty) {
+      throw Exception('Please enter a household name.');
+    }
+    final inviteCode = _generateInviteCode();
+
+    if (!isLiveSupabase) {
+      _demoHousehold = Household(
+        id: const Uuid().v4(),
+        name: cleanedName,
+        inviteCode: inviteCode,
+        createdBy: currentUserId ?? 'demo',
+        createdAt: DateTime.now(),
+      );
+      return _demoHousehold!;
+    }
+
+    final uid = currentUserId!;
+    try {
+      final inserted = await _client!
+          .from('households')
+          .insert({
+            'name': cleanedName,
+            'invite_code': inviteCode,
+            'created_by': uid,
+          })
+          .select()
+          .single();
+
+      final household = Household.fromMap(Map<String, dynamic>.from(inserted));
+
+      await _client!.from('household_members').insert({
+        'household_id': household.id,
+        'user_id': uid,
+        'role': 'owner',
+      });
+
+      // Share user's existing personal pantry items with the new household
+      await _client!
+          .from('pantry_items')
+          .update({'household_id': household.id})
+          .eq('user_id', uid)
+          .isFilter('household_id', null);
+
+      return household;
+    } on PostgrestException catch (e) {
+      if (e.code == '42P01' || e.message.contains('schema cache')) {
+        throw Exception(
+          'Household tables not found in Supabase yet. Run supabase/migrations/household_sharing.sql in your Supabase SQL Editor first.',
+        );
+      }
+      throw Exception(e.message);
+    }
+  }
+
+  Future<Household> joinHouseholdByCode(String inviteCode) async {
+    final code = inviteCode.trim().toUpperCase();
+    if (code.length < 4) {
+      throw Exception('Please enter a valid household invite code.');
+    }
+
+    if (!isLiveSupabase) {
+      throw Exception('Join by invite code requires a live Supabase connection.');
+    }
+
+    try {
+      final res = await _client!.rpc('join_household_by_code', params: {
+        'p_invite_code': code,
+      });
+      if (res == null) {
+        throw Exception('No household found for code "$code".');
+      }
+      final map = Map<String, dynamic>.from(res as Map);
+      if (map['success'] != true || map['household'] == null) {
+        throw Exception(map['message']?.toString() ?? 'Could not join household.');
+      }
+      return Household.fromMap(Map<String, dynamic>.from(map['household']));
+    } on PostgrestException catch (e) {
+      if (e.code == '42883' || e.message.contains('schema cache')) {
+        throw Exception(
+          'Household RPC not found in Supabase yet. Run supabase/migrations/household_sharing.sql in your Supabase SQL Editor first.',
+        );
+      }
+      throw Exception(e.message);
+    }
+  }
+
+  Future<void> leaveHousehold(String householdId) async {
+    if (!isLiveSupabase) {
+      _demoHousehold = null;
+      return;
+    }
+    final uid = currentUserId;
+    if (uid == null) return;
+
+    await _client!
+        .from('household_members')
+        .delete()
+        .eq('household_id', householdId)
+        .eq('user_id', uid);
   }
 
   // --- Recipe Operations ---
@@ -253,10 +627,15 @@ class SupabaseService {
   }
 
   Future<void> saveRecipe(Recipe recipe) async {
+    final uid = currentUserId ?? '00000000-0000-0000-0000-000000000001';
+    final normalizedRecipe = recipe.copyWith(
+      id: recipe.id.isNotEmpty ? recipe.id : const Uuid().v4(),
+      userId: uid,
+    );
     if (isLiveSupabase) {
-      await _client!.from('recipes').insert(recipe.toMap());
+      await _client!.from('recipes').insert(normalizedRecipe.toMap());
     } else {
-      _mockRecipes.insert(0, recipe);
+      _mockRecipes.insert(0, normalizedRecipe);
     }
   }
 
@@ -277,7 +656,6 @@ class SupabaseService {
       });
       return Map<String, dynamic>.from(res);
     } else {
-      // Local Mock atomic transaction
       int deductedCount = 0;
       for (final item in items) {
         final name = (item['name']?.toString() ?? '').toLowerCase().trim();

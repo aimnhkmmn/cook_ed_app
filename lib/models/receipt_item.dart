@@ -1,5 +1,5 @@
 class ReceiptScannedItem {
-  final String name;
+  String name;
   double quantity;
   String unit;
   String category;
@@ -15,13 +15,17 @@ class ReceiptScannedItem {
     this.isSelected = true,
   });
 
+  String get normalizedName => name.trim().toLowerCase();
+
   factory ReceiptScannedItem.fromMap(Map<String, dynamic> map) {
     return ReceiptScannedItem(
       name: map['name']?.toString() ?? '',
       quantity: (map['quantity'] is num) ? (map['quantity'] as num).toDouble() : 1.0,
       unit: map['unit']?.toString() ?? 'pcs',
       category: map['category']?.toString() ?? 'Other',
-      estimatedPrice: map['estimated_price'] != null ? (map['estimated_price'] as num).toDouble() : null,
+      estimatedPrice: map['estimated_price'] != null
+          ? (map['estimated_price'] as num).toDouble()
+          : null,
       isSelected: map['selected'] != false,
     );
   }
