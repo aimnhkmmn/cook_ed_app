@@ -27,6 +27,8 @@ class IngredientStockStatus {
   final StockBadgeType badgeType;
   final double difference; // positive = surplus, negative = deficit
 
+  final bool isUnitMismatch;
+
   IngredientStockStatus({
     required this.ingredientName,
     required this.requiredAmount,
@@ -35,6 +37,7 @@ class IngredientStockStatus {
     required this.pantryUnit,
     required this.badgeType,
     required this.difference,
+    this.isUnitMismatch = false,
   });
 
   String get badgeSymbol {
@@ -77,6 +80,9 @@ class IngredientStockStatus {
   }
 
   String get description {
+    if (isUnitMismatch) {
+      return 'In stock: $pantryAmount $pantryUnit (Needs $requiredAmount $requiredUnit — unit mismatch)';
+    }
     switch (badgeType) {
       case StockBadgeType.adequate:
         return 'In stock: ${formatAmount(pantryAmount)} $pantryUnit (Needs ${formatAmount(requiredAmount)} $requiredUnit)';
