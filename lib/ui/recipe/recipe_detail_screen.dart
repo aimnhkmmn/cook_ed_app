@@ -221,7 +221,10 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       decoration: BoxDecoration(
                         color: step.isCompleted
                             ? AppTheme.primaryGreen.withValues(alpha: 0.2)
-                            : Colors.grey.withValues(alpha: 0.2),
+                            : Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withValues(alpha: 0.1),
                         shape: BoxShape.circle,
                       ),
                       alignment: Alignment.center,
@@ -229,7 +232,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                         '${step.stepNumber}',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
-                          color: step.isCompleted ? AppTheme.primaryGreen : Colors.white70,
+                          color: step.isCompleted
+                              ? AppTheme.primaryGreen
+                              : Theme.of(context).colorScheme.onSurface,
                         ),
                       ),
                     ),
@@ -238,8 +243,14 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                       style: TextStyle(
                         fontSize: 14,
                         height: 1.4,
-                        decoration: step.isCompleted ? TextDecoration.lineThrough : null,
-                        color: step.isCompleted ? Colors.grey : Colors.white,
+                        decoration:
+                            step.isCompleted ? TextDecoration.lineThrough : null,
+                        color: step.isCompleted
+                            ? Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withValues(alpha: 0.45)
+                            : Theme.of(context).colorScheme.onSurface,
                       ),
                     ),
                   ),
@@ -389,7 +400,7 @@ class _IngredientStockCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.08),
+                color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
