@@ -18,9 +18,9 @@ def get_gemini_client():
     return genai.Client(api_key=api_key)
 
 def _call_gemini_json_with_fallback(client, contents, temperature: float = 0.2):
-    preferred_model = settings.GEMINI_MODEL or "gemini-2.5-flash"
+    preferred_model = settings.GEMINI_MODEL or "gemini-3.5-flash-lite"
     models_to_try = [preferred_model]
-    for fallback in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+    for fallback in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
         if fallback not in models_to_try:
             models_to_try.append(fallback)
 
@@ -33,7 +33,6 @@ def _call_gemini_json_with_fallback(client, contents, temperature: float = 0.2):
                 contents=contents,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=temperature,
                 )
             )
         except Exception as e:

@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
 import '../../models/grocery_item.dart';
+import 'stock_calculator.dart';
 import '../../models/household.dart';
 import '../../models/pantry_item.dart';
 import '../../models/recipe.dart';
@@ -39,22 +40,6 @@ class SupabaseService {
   String? _demoEmail;
   String? _demoFullName;
   Household? _demoHousehold;
-
-  static const Map<String, double> _massToGrams = {
-    'mg': 0.001,
-    'g': 1.0,
-    'kg': 1000.0,
-    'oz': 28.3495,
-    'lb': 453.592,
-  };
-
-  static const Map<String, double> _volumeToMl = {
-    'ml': 1.0,
-    'l': 1000.0,
-    'tsp': 5.0,
-    'tbsp': 15.0,
-    'cup': 240.0,
-  };
 
   bool get _hasClient => _isInitialized && _client != null;
   bool get isSupabaseConfigured => _hasClient;
@@ -221,7 +206,6 @@ class SupabaseService {
         email: email,
         password: password,
         data: {'full_name': cleanedName},
-        emailRedirectTo: kIsWeb ? null : 'io.supabase.cooked://login-callback/',
       );
     } else {
       _demoSignedIn = true;
@@ -262,20 +246,9 @@ class SupabaseService {
     return currentUserFallbackName;
   }
 
-  // --- Unit Conversion Helper for Duplicate Merging ---
-  double? _convertUnit(double amount, String fromUnit, String toUnit) {
-    final f = fromUnit.trim().toLowerCase();
-    final t = toUnit.trim().toLowerCase();
-    if (f == t) return amount;
-
-    if (_massToGrams.containsKey(f) && _massToGrams.containsKey(t)) {
-      return (amount * _massToGrams[f]!) / _massToGrams[t]!;
-    }
-    if (_volumeToMl.containsKey(f) && _volumeToMl.containsKey(t)) {
-      return (amount * _volumeToMl[f]!) / _volumeToMl[t]!;
-    }
-    return null;
-  }
+  // --- Unit Conversion Helper (delegates to shared StockCalculator) ---
+  double? _convertUnit(double amount, String fromUnit, String toUnit) =>
+      StockCalculator.convert(amount, fromUnit, toUnit);
 
   double _roundQty(double value) => double.parse(value.toStringAsFixed(2));
 
@@ -859,15 +832,38 @@ class SupabaseService {
   }
 
   // --- Meal Confirmation & Strict Atomic Stock Deduction ---
+  Future<void> deleteRecipe(String recipeId) async {
+    if (isLiveSupabase) {
+      final deleted = await _client!
+          .from('recipes')
+          .delete()
+          .eq('id', recipeId)
+          .select();
+      if ((deleted as List).isEmpty) {
+        throw Exception('Recipe was not deleted.');
+      }
+    } else {
+      _mockRecipes.removeWhere((r) => r.id == recipeId);
+    }
+  }
+
   Future<Map<String, dynamic>> deductPantryStock({
     required String recipeTitle,
     String? recipeId,
     required int servings,
     required List<Map<String, dynamic>> items,
   }) async {
+    final uid = currentUserId;
+    if (!isAuthenticated || uid == null) {
+      return {
+        'success': false,
+        'message': 'Unauthorized: Please sign in before confirming a meal.',
+      };
+    }
+
     if (isLiveSupabase) {
       final res = await _client!.rpc('deduct_pantry_stock', params: {
-        'p_user_id': currentUserId,
+        'p_user_id': uid,
         'p_recipe_id': recipeId,
         'p_recipe_title': recipeTitle,
         'p_servings': servings,
@@ -919,6 +915,48 @@ class SupabaseService {
           matchedIndices.add(matchIndex);
           amounts.add(amount);
         }
+        remainingInRecipeUnit =
+            (remainingInRecipeUnit - takeInRecipeUnit).clamp(0.0, double.infinity);
+        deductedAny = true;
+
+        details.add({
+          'item_name': name,
+          'pantry_id': match.id,
+          'previous_quantity': match.quantity,
+          'deducted_amount': _roundQty(takeInPantryUnit),
+          'remaining_quantity': newQty,
+          'unit': match.unit,
+          'recipe_amount': _roundQty(takeInRecipeUnit),
+          'recipe_unit': recipeUnit,
+          'status': 'deducted',
+        });
+      }
+
+      if (!anyConvertible) {
+        unitMismatchCount++;
+        details.add({
+          'item_name': name,
+          'deducted_amount': 0,
+          'recipe_amount': amount,
+          'recipe_unit': recipeUnit,
+          'pantry_quantity': firstMismatch?.quantity ?? 0,
+          'unit': firstMismatch?.unit ?? '',
+          'status': 'unit_mismatch',
+        });
+      } else if (deductedAny) {
+        deductedCount++;
+        if (remainingInRecipeUnit > 0.0001) {
+          insufficientCount++;
+        }
+      } else {
+        notFoundCount++;
+        details.add({
+          'item_name': name,
+          'deducted_amount': 0,
+          'recipe_amount': amount,
+          'recipe_unit': recipeUnit,
+          'status': 'not_found',
+        });
       }
 
       if (shortages.isNotEmpty) {
@@ -948,5 +986,14 @@ class SupabaseService {
             'Deducted ${matchedIndices.length} items from virtual pantry.'
       };
     }
+
+    return {
+      'success': true,
+      'deducted_items_count': deductedCount,
+      'not_found_count': notFoundCount,
+      'unit_mismatch_count': unitMismatchCount,
+      'insufficient_count': insufficientCount,
+      'details': details,
+    };
   }
 }

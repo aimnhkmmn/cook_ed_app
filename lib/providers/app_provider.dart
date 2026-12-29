@@ -709,6 +709,19 @@ class AppProvider extends ChangeNotifier {
   }
 
   // --- Meal Confirmation & Strict Atomic Stock Deduction ---
+  /// Returns null on success, or an error message.
+  Future<String?> deleteRecipe(String recipeId) async {
+    try {
+      await _supabase.deleteRecipe(recipeId);
+      if (_currentRecipe?.id == recipeId) _currentRecipe = null;
+      await refreshRecipes();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  // --- Meal Confirmation & Atomic Stock Deduction ---
   Future<Map<String, dynamic>> confirmMealAndDeductStock({
     Recipe? recipe,
     int? servings,
@@ -719,7 +732,12 @@ class AppProvider extends ChangeNotifier {
     if (targetRecipe == null) {
       return {'success': false, 'message': 'No recipe selected'};
     }
-
+        if (!isAuthenticated) {
+      return {
+        'success': false,
+        'message': 'Please sign in before confirming a meal.',
+      };
+    }
     // Strict client-side guard using StockCalculator (supports manual pantry mappings & unit conversion)
     final stockStatus = StockCalculator.check(
       recipe: targetRecipe,

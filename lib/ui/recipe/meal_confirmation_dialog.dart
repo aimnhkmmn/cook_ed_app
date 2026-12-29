@@ -6,6 +6,7 @@ import '../../providers/app_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/recipe.dart';
 import '../../models/stock_status.dart';
+import '../../widgets/stock_badge.dart';
 
 class MealConfirmationDialog extends StatefulWidget {
   final Recipe recipe;
@@ -33,6 +34,29 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
   bool get _canCook =>
       widget.stockStatusList.isNotEmpty && _unavailableItems.isEmpty;
 
+  String _plural(int count, String noun) =>
+      '$count $noun${count == 1 ? '' : 's'}';
+
+  String _buildWarningText({
+    required int insufficientCount,
+    required int missingCount,
+    required int mismatchCount,
+  }) {
+    final parts = <String>[];
+    if (insufficientCount > 0) {
+      parts.add('${_plural(insufficientCount, 'item')} low in stock (will drop to 0)');
+    }
+    if (missingCount > 0) {
+      parts.add('${_plural(missingCount, 'item')} missing (will be skipped)');
+    }
+    if (mismatchCount > 0) {
+      parts.add(
+        '${_plural(mismatchCount, 'item')} with incompatible units (will be skipped)',
+      );
+    }
+    return parts.join('; ');
+  }
+
   Future<void> _executeDeduction() async {
     if (!_canCook) return;
     setState(() => _isBusy = true);
@@ -50,7 +74,7 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
       setState(() => _isBusy = false);
 
       if (result['success'] == true) {
-        nav.pop(true);
+        nav.pop(result);
       } else {
         messenger.showSnackBar(
           SnackBar(

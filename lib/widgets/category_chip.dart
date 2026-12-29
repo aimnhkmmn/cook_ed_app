@@ -34,7 +34,9 @@ class CategoryChipList extends StatelessWidget {
             onSelected: (_) => onSelected(cat),
             selectedColor: AppTheme.primaryGreen,
             labelStyle: TextStyle(
-              color: isSelected ? Colors.white : Colors.grey[400],
+              color: isSelected
+                  ? Colors.white
+                  : Theme.of(context).colorScheme.onSurfaceVariant,
               fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
               fontSize: 13,
             ),
