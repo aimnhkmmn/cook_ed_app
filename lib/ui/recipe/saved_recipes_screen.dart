@@ -9,6 +9,39 @@ import 'recipe_detail_screen.dart';
 class SavedRecipesScreen extends StatelessWidget {
   const SavedRecipesScreen({super.key});
 
+  Future<void> _confirmDelete(
+    BuildContext context,
+    String recipeId,
+    String title,
+  ) async {
+    final provider = context.read<AppProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete recipe?'),
+        content: Text('"$title" will be removed from your saved recipes.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final error = await provider.deleteRecipe(recipeId);
+    messenger.showSnackBar(
+      SnackBar(content: Text(error ?? 'Recipe deleted')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AppProvider>();
@@ -100,9 +133,21 @@ class SavedRecipesScreen extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 10),
-                          Text(
-                            recipe.title,
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  recipe.title,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline_rounded),
+                                color: Colors.red[300],
+                                tooltip: 'Delete recipe',
+                                onPressed: () => _confirmDelete(context, recipe.id, recipe.title),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 6),
                           Text(
