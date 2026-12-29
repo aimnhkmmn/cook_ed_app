@@ -581,7 +581,23 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
   }
 
   void _showSuccessDialog(
-      BuildContext context, Recipe recipe, int targetServings) {
+    BuildContext context,
+    Recipe recipe,
+    int targetServings,
+    Map<String, dynamic> result,
+  ) {
+    final deductedCount =
+        (result['deducted_items_count'] as num?)?.toInt() ?? 0;
+    final notes = <String>[];
+    for (final (key, label) in [
+      ('not_found_count', 'not found'),
+      ('unit_mismatch_count', 'unit mismatch'),
+      ('insufficient_count', 'insufficient'),
+    ]) {
+      final count = (result[key] as num?)?.toInt() ?? 0;
+      if (count > 0) notes.add('$count $label');
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
