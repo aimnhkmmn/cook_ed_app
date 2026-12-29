@@ -14,6 +14,7 @@ class Recipe {
   final int cookTimeMinutes;
   final List<Ingredient> ingredients;
   final List<CookingStep> instructions;
+  final bool isFavorite;
   final DateTime? createdAt;
 
   Recipe({
@@ -28,6 +29,7 @@ class Recipe {
     this.cookTimeMinutes = 20,
     required this.ingredients,
     required this.instructions,
+    this.isFavorite = false,
     this.createdAt,
   });
 
@@ -43,6 +45,7 @@ class Recipe {
     int? cookTimeMinutes,
     List<Ingredient>? ingredients,
     List<CookingStep>? instructions,
+    bool? isFavorite,
     DateTime? createdAt,
   }) {
     return Recipe(
@@ -57,6 +60,7 @@ class Recipe {
       cookTimeMinutes: cookTimeMinutes ?? this.cookTimeMinutes,
       ingredients: ingredients ?? this.ingredients,
       instructions: instructions ?? this.instructions,
+      isFavorite: isFavorite ?? this.isFavorite,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -74,6 +78,7 @@ class Recipe {
       'cook_time_minutes': cookTimeMinutes,
       'ingredients': ingredients.map((i) => i.toMap()).toList(),
       'instructions': instructions.map((s) => s.toMap()).toList(),
+      'is_favorite': isFavorite,
     };
   }
 
@@ -113,7 +118,10 @@ class Recipe {
           : int.tryParse(map['cook_time_minutes']?.toString() ?? '20') ?? 20,
       ingredients: parsedIngredients,
       instructions: parsedInstructions,
-      createdAt: map['created_at'] != null ? DateTime.tryParse(map['created_at'].toString()) : null,
+      isFavorite: map['is_favorite'] == true,
+      createdAt: map['created_at'] != null
+          ? DateTime.tryParse(map['created_at'].toString())
+          : null,
     );
   }
 }

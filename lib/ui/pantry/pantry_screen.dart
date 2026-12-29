@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/constants/app_constants.dart';
 import '../../models/pantry_item.dart';
 import '../../widgets/category_chip.dart';
+import '../../widgets/duplicate_merge_dialog.dart';
 import 'receipt_scanner_screen.dart';
 
 class PantryScreen extends StatelessWidget {
@@ -613,12 +614,36 @@ class _PantryItemFormSheetState extends State<_PantryItemFormSheet> {
         );
         successMsg = 'Updated "$name".';
       } else {
+        String? mergeIntoPantryId;
+        final candidates = provider.findPossiblePantryDuplicates(name);
+        if (candidates.isNotEmpty) {
+          final choice = await DuplicateMergeDialog.show(
+            context,
+            items: [
+              DuplicatePromptItem(
+                key: 'single',
+                name: name,
+                quantity: qty,
+                unit: _selectedUnit,
+                candidates: candidates,
+              ),
+            ],
+          );
+          if (!mounted) return;
+          if (choice == null) {
+            setState(() => _isSaving = false);
+            return;
+          }
+          mergeIntoPantryId = choice['single'];
+        }
+
         final summary = await provider.addPantryItem(
           name: name,
           quantity: qty,
           unit: _selectedUnit,
           category: _selectedCategory,
           expiryDate: _expiryDate,
+          mergeIntoPantryId: mergeIntoPantryId,
         );
         successMsg = summary.mergedCount > 0
             ? 'Merged "$name" into existing pantry stock.'

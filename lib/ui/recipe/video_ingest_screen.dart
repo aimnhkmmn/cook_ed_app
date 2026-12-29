@@ -103,10 +103,10 @@ class _VideoIngestScreenState extends State<VideoIngestScreen> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppTheme.primaryGreen.withValues(alpha: 0.3)),
               ),
-              child: const Column(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  const Row(
                     children: [
                       Icon(Icons.auto_awesome, color: AppTheme.accentAmber, size: 24),
                       SizedBox(width: 8),
@@ -116,10 +116,17 @@ class _VideoIngestScreenState extends State<VideoIngestScreen> {
                       ),
                     ],
                   ),
-                  SizedBox(height: 8),
+                  const SizedBox(height: 8),
                   Text(
                     'Paste a short-form video link. Cook-Ed extracts the audio track, transcribes dialogue with Whisper, and structures ingredients & instructions with Gemini Flash.',
-                    style: TextStyle(fontSize: 13, height: 1.4),
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.4,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .onSurface
+                          .withValues(alpha: 0.75),
+                    ),
                   ),
                 ],
               ),

@@ -8,6 +8,7 @@ import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/receipt_item.dart';
 import '../../providers/app_provider.dart';
+import '../../widgets/duplicate_merge_dialog.dart';
 
 class ReceiptScannerScreen extends StatefulWidget {
   const ReceiptScannerScreen({super.key});
@@ -89,10 +90,46 @@ class _ReceiptScannerScreenState extends State<ReceiptScannerScreen> {
       return;
     }
 
+    final provider = context.read<AppProvider>();
+
+    // Check selected items for possible duplicates against existing pantry items.
+    final promptItems = <DuplicatePromptItem>[];
+    for (int i = 0; i < _scannedItems.length; i++) {
+      final scanned = _scannedItems[i];
+      if (!scanned.isSelected || scanned.name.trim().isEmpty) continue;
+      final candidates = provider.findPossiblePantryDuplicates(scanned.name);
+      if (candidates.isNotEmpty) {
+        promptItems.add(DuplicatePromptItem(
+          key: '$i',
+          name: scanned.name.trim(),
+          quantity: scanned.quantity > 0 ? scanned.quantity : 1.0,
+          unit: scanned.unit,
+          candidates: candidates,
+        ));
+      }
+    }
+
+    final mergeTargetsByIndex = <int, String>{};
+    if (promptItems.isNotEmpty) {
+      final choice = await DuplicateMergeDialog.show(
+        context,
+        items: promptItems,
+      );
+      if (!mounted || choice == null) return;
+      choice.forEach((key, pantryId) {
+        final idx = int.tryParse(key);
+        if (idx != null) {
+          mergeTargetsByIndex[idx] = pantryId;
+        }
+      });
+    }
+
     setState(() => _isSaving = true);
     try {
-      final summary =
-          await context.read<AppProvider>().addReceiptItems(_scannedItems);
+      final summary = await provider.addReceiptItems(
+        _scannedItems,
+        mergeTargetsByIndex: mergeTargetsByIndex,
+      );
       if (!mounted) return;
 
       final parts = <String>[];

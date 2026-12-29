@@ -25,7 +25,14 @@ class MealConfirmationDialog extends StatefulWidget {
 }
 
 class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
-  bool _isDeducting = false;
+  bool _isBusy = false;
+
+  List<IngredientStockStatus> get _unavailableItems => widget.stockStatusList
+      .where((s) => s.badgeType != StockBadgeType.adequate)
+      .toList();
+
+  bool get _canCook =>
+      widget.stockStatusList.isNotEmpty && _unavailableItems.isEmpty;
 
   String _plural(int count, String noun) =>
       '$count $noun${count == 1 ? '' : 's'}';
@@ -51,7 +58,8 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
   }
 
   Future<void> _executeDeduction() async {
-    setState(() => _isDeducting = true);
+    if (!_canCook) return;
+    setState(() => _isBusy = true);
     final provider = context.read<AppProvider>();
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
@@ -63,27 +71,69 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
       );
 
       if (!mounted) return;
-      setState(() => _isDeducting = false);
+      setState(() => _isBusy = false);
 
       if (result['success'] == true) {
         nav.pop(result);
       } else {
         messenger.showSnackBar(
           SnackBar(
-            backgroundColor: Colors.red[700],
+            backgroundColor: AppTheme.chili,
             content: Text(
               result['message']?.toString() ?? 'Failed to deduct pantry stock',
+              style: const TextStyle(color: Colors.white),
             ),
           ),
         );
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isDeducting = false);
+      setState(() => _isBusy = false);
       messenger.showSnackBar(
         SnackBar(
-          backgroundColor: Colors.red[700],
+          backgroundColor: AppTheme.chili,
           content: Text('Error: $e'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _addMissingToGroceryList() async {
+    setState(() => _isBusy = true);
+    final provider = context.read<AppProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    final nav = Navigator.of(context);
+
+    try {
+      final summary = await provider.addMissingIngredientsToGroceryList(
+        recipe: widget.recipe,
+        stockStatusList: widget.stockStatusList,
+      );
+      if (!mounted) return;
+      setState(() => _isBusy = false);
+      nav.pop(false);
+      final parts = <String>[];
+      if (summary.addedCount > 0) parts.add('${summary.addedCount} added');
+      if (summary.mergedCount > 0) parts.add('${summary.mergedCount} merged');
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.cardamom,
+          content: Text(
+            parts.isEmpty
+                ? 'No missing items to add.'
+                : 'Grocery List updated: ${parts.join(', ')}.',
+            style: const TextStyle(
+                color: Colors.white, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isBusy = false);
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.chili,
+          content: Text('Could not update grocery list: $e'),
         ),
       );
     }
@@ -91,16 +141,10 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final missingCount = widget.stockStatusList
-        .where((s) => s.badgeType == StockBadgeType.missing)
-        .length;
-    final insufficientCount = widget.stockStatusList
-        .where((s) => s.badgeType == StockBadgeType.insufficient)
-        .length;
-    final mismatchCount = widget.stockStatusList
-        .where((s) => s.badgeType == StockBadgeType.unitMismatch)
-        .length;
-    final hasIssues = missingCount > 0 || insufficientCount > 0 || mismatchCount > 0;
+    final mutedColor =
+        Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65);
+    final unavailable = _unavailableItems;
+    final blocked = !_canCook;
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -109,19 +153,23 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: AppTheme.primaryGreen.withValues(alpha: 0.15),
+              color: (blocked ? AppTheme.chili : AppTheme.primaryGreen)
+                  .withValues(alpha: 0.15),
               shape: BoxShape.circle,
             ),
-            child: const Icon(
-              Icons.check_circle_outline_rounded,
-              color: AppTheme.primaryGreen,
+            child: Icon(
+              blocked
+                  ? Icons.block_rounded
+                  : Icons.check_circle_outline_rounded,
+              color: blocked ? AppTheme.chili : AppTheme.primaryGreen,
             ),
           ),
           const SizedBox(width: 10),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Confirm Cooking Meal',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              blocked ? 'Insufficient Pantry Stock' : 'Confirm Cooking Meal',
+              style:
+                  const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -135,164 +183,177 @@ class _MealConfirmationDialogState extends State<MealConfirmationDialog> {
               'Cooking for: ${widget.targetServings} Pax',
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Cook-Ed will deduct the available ingredient amounts from your pantry:',
-              style: TextStyle(color: Colors.grey[400], fontSize: 13, height: 1.3),
-            ),
-            const SizedBox(height: 12),
-
-            // Shortage / Missing / Unit Mismatch Warning
-            if (hasIssues)
+            const SizedBox(height: 6),
+            if (blocked) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: (missingCount > 0 ? Colors.red : AppTheme.accentAmber)
-                      .withValues(alpha: 0.14),
+                  color: AppTheme.chili.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: (missingCount > 0 ? Colors.red : AppTheme.accentAmber)
-                        .withValues(alpha: 0.45),
-                  ),
+                  border:
+                      Border.all(color: AppTheme.chili.withValues(alpha: 0.4)),
                 ),
-                child: Row(
+                child: const Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      Icons.warning_amber_rounded,
-                      color: missingCount > 0 ? Colors.red[300] : AppTheme.accentAmber,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
+                    Icon(Icons.error_outline_rounded,
+                        color: AppTheme.chili, size: 20),
+                    SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _buildWarningText(
-                          insufficientCount: insufficientCount,
-                          missingCount: missingCount,
-                          mismatchCount: mismatchCount,
-                        ),
-                        style: TextStyle(
-                          fontSize: 12,
-                          height: 1.35,
-                          color: missingCount > 0 ? Colors.red[200] : AppTheme.accentAmber,
-                        ),
+                        'Cannot deduct stock yet because some ingredients are missing, low, or have mismatched units. Tap an ingredient on the recipe screen to link another pantry item, or add the missing items to your Grocery List.',
+                        style: TextStyle(fontSize: 12, height: 1.4),
                       ),
                     ),
                   ],
                 ),
               ),
-
-            // Item Deductions List
-            if (widget.stockStatusList.isNotEmpty)
+              ...unavailable.map(
+                (s) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.badgeSymbol,
+                        style: TextStyle(
+                          color: s.badgeColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.ingredientName,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            Text(
+                              s.description,
+                              style:
+                                  TextStyle(fontSize: 12, color: mutedColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ] else ...[
+              Text(
+                'Cook-Ed will deduct the following ingredient amounts from your pantry:',
+                style: TextStyle(color: mutedColor, fontSize: 13, height: 1.3),
+              ),
+              const SizedBox(height: 12),
               Container(
                 decoration: BoxDecoration(
                   color: Theme.of(context).cardTheme.color,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey.withValues(alpha: 0.2)),
+                  border: Border.all(
+                    color: Theme.of(context).dividerColor.withValues(alpha: 0.6),
+                  ),
                 ),
                 child: Column(
                   children: [
                     for (int i = 0; i < widget.stockStatusList.length; i++) ...[
                       if (i > 0)
-                        Divider(height: 1, color: Colors.grey.withValues(alpha: 0.15)),
-                      _DeductionRow(status: widget.stockStatusList[i]),
+                        Divider(
+                          height: 1,
+                          color: Theme.of(context)
+                              .dividerColor
+                              .withValues(alpha: 0.4),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    widget.stockStatusList[i].ingredientName,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if (widget.stockStatusList[i]
+                                          .isManuallyMapped &&
+                                      widget.stockStatusList[i]
+                                              .matchedPantryName !=
+                                          null)
+                                    Text(
+                                      'Using: ${widget.stockStatusList[i].matchedPantryName}',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: AppTheme.cardamom,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            Text(
+                              '-${formatAmount(widget.stockStatusList[i].requiredAmount)} ${widget.stockStatusList[i].requiredUnit}',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.accentOrange,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ],
                 ),
               ),
+            ],
           ],
         ),
       ),
       actions: [
         TextButton(
-          onPressed: _isDeducting ? null : () => Navigator.pop(context, null),
-          child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+          onPressed: _isBusy ? null : () => Navigator.pop(context, false),
+          child: Text(blocked ? 'Close' : 'Cancel'),
         ),
-        ElevatedButton(
-          onPressed: _isDeducting ? null : _executeDeduction,
-          child: _isDeducting
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                )
-              : Text(hasIssues ? 'Cook & Deduct Available' : 'Confirm & Deduct Stock'),
-        ),
+        if (blocked && unavailable.isNotEmpty)
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.accentAmber,
+              foregroundColor: Colors.black87,
+            ),
+            onPressed: _isBusy ? null : _addMissingToGroceryList,
+            icon: _isBusy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.add_shopping_cart_rounded, size: 18),
+            label: const Text('Add Missing to Grocery List'),
+          )
+        else if (!blocked)
+          ElevatedButton(
+            onPressed: _isBusy ? null : _executeDeduction,
+            child: _isBusy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Text('Confirm & Deduct Stock'),
+          ),
       ],
-    );
-  }
-}
-
-class _DeductionRow extends StatelessWidget {
-  final IngredientStockStatus status;
-
-  const _DeductionRow({required this.status});
-
-  @override
-  Widget build(BuildContext context) {
-    final String subtitle;
-    final String trailingText;
-    final Color trailingColor;
-
-    switch (status.badgeType) {
-      case StockBadgeType.adequate:
-        final remaining = (status.pantryAmount - status.requiredAmount).clamp(0.0, double.infinity);
-        subtitle = '${formatAmount(remaining)} ${status.requiredUnit} left after cooking';
-        trailingText = '-${formatAmount(status.requiredAmount)} ${status.requiredUnit}';
-        trailingColor = AppTheme.accentOrange;
-        break;
-      case StockBadgeType.insufficient:
-        subtitle =
-            'Only ${formatAmount(status.pantryAmount)} ${status.pantryUnit} in stock — drops to 0';
-        trailingText = '-${formatAmount(status.pantryAmount)} ${status.pantryUnit}';
-        trailingColor = AppTheme.accentAmber;
-        break;
-      case StockBadgeType.missing:
-        subtitle = 'Not in pantry — will be skipped';
-        trailingText = 'Skipped';
-        trailingColor = const Color(0xFFEF4444);
-        break;
-      case StockBadgeType.unitMismatch:
-        subtitle =
-            'Pantry has ${formatAmount(status.pantryAmount)} ${status.pantryUnit}; recipe uses ${status.requiredUnit}';
-        trailingText = 'Skipped';
-        trailingColor = const Color(0xFF94A3B8);
-        break;
-    }
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      child: Row(
-        children: [
-          StockBadge(status: status, compact: true),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  status.ingredientName,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-                Text(
-                  subtitle,
-                  style: TextStyle(fontSize: 11, color: Colors.grey[400]),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            trailingText,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: trailingColor,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

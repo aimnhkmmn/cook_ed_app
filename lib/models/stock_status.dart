@@ -26,6 +26,10 @@ class IngredientStockStatus {
   final String pantryUnit;
   final StockBadgeType badgeType;
   final double difference; // positive = surplus, negative = deficit
+  final String? matchedPantryId;
+  final String? matchedPantryName;
+  final bool isManuallyMapped;
+  final String category;
 
   IngredientStockStatus({
     required this.ingredientName,
@@ -35,7 +39,24 @@ class IngredientStockStatus {
     required this.pantryUnit,
     required this.badgeType,
     required this.difference,
+    this.matchedPantryId,
+    this.matchedPantryName,
+    this.isManuallyMapped = false,
+    this.category = 'Other',
   });
+
+  /// Positive amount needed to purchase for grocery list (0 if adequate).
+  double get shortageAmount {
+    switch (badgeType) {
+      case StockBadgeType.adequate:
+        return 0.0;
+      case StockBadgeType.insufficient:
+        return double.parse((-difference).toStringAsFixed(2));
+      case StockBadgeType.missing:
+      case StockBadgeType.unitMismatch:
+        return requiredAmount;
+    }
+  }
 
   String get badgeSymbol {
     switch (badgeType) {

@@ -70,11 +70,13 @@ CREATE TABLE IF NOT EXISTS public.recipes (
     ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
     -- JSON structure: [{"step_number": 1, "instruction": "Dice the chicken breast..."}]
     instructions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()),
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW())
 );
 
 CREATE INDEX IF NOT EXISTS idx_recipes_user_id ON public.recipes(user_id);
+CREATE INDEX IF NOT EXISTS idx_recipes_user_favorite ON public.recipes(user_id, is_favorite);
 
 -- Enable RLS for recipes
 ALTER TABLE public.recipes ENABLE ROW LEVEL SECURITY;
@@ -651,3 +653,39 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.join_household_by_code(TEXT) TO authenticated;
+
+-- ==============================================================================
+-- 7. GROCERY LIST TABLE (personal or household-shared)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.grocery_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    household_id UUID REFERENCES public.households(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    quantity NUMERIC(10, 2) NOT NULL DEFAULT 1,
+    unit TEXT NOT NULL DEFAULT 'pcs',
+    category TEXT NOT NULL DEFAULT 'Other',
+    is_checked BOOLEAN NOT NULL DEFAULT FALSE,
+    source_recipe_title TEXT,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()),
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW())
+);
+
+CREATE INDEX IF NOT EXISTS idx_grocery_user_id ON public.grocery_items(user_id);
+CREATE INDEX IF NOT EXISTS idx_grocery_household_id ON public.grocery_items(household_id);
+CREATE INDEX IF NOT EXISTS idx_grocery_normalized_name ON public.grocery_items(user_id, normalized_name);
+
+ALTER TABLE public.grocery_items ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users and household members can manage grocery items" ON public.grocery_items;
+CREATE POLICY "Users and household members can manage grocery items"
+ON public.grocery_items FOR ALL
+USING (
+    auth.uid() = user_id
+    OR (household_id IS NOT NULL AND public.is_household_member(household_id))
+)
+WITH CHECK (
+    auth.uid() = user_id
+    OR (household_id IS NOT NULL AND public.is_household_member(household_id))
+);
