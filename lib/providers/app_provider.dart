@@ -477,6 +477,18 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
+  /// Returns null on success, or an error message.
+  Future<String?> deleteRecipe(String recipeId) async {
+    try {
+      await _supabase.deleteRecipe(recipeId);
+      if (_currentRecipe?.id == recipeId) _currentRecipe = null;
+      await refreshRecipes();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
   // --- Meal Confirmation & Atomic Stock Deduction ---
   Future<Map<String, dynamic>> confirmMealAndDeductStock({
     Recipe? recipe,

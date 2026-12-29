@@ -613,6 +613,21 @@ class SupabaseService {
     }
   }
 
+  Future<void> deleteRecipe(String recipeId) async {
+    if (isLiveSupabase) {
+      final deleted = await _client!
+          .from('recipes')
+          .delete()
+          .eq('id', recipeId)
+          .select();
+      if ((deleted as List).isEmpty) {
+        throw Exception('Recipe was not deleted.');
+      }
+    } else {
+      _mockRecipes.removeWhere((r) => r.id == recipeId);
+    }
+  }
+
   // --- Meal Confirmation & Atomic Stock Deduction ---
   Future<Map<String, dynamic>> deductPantryStock({
     required String recipeTitle,

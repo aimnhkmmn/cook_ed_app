@@ -119,7 +119,7 @@ class _VideoIngestScreenState extends State<VideoIngestScreen> {
                   SizedBox(height: 8),
                   Text(
                     'Paste a short-form video link. Cook-Ed extracts the audio track, transcribes dialogue with Whisper, and structures ingredients & instructions with Gemini Flash.',
-                    style: TextStyle(fontSize: 13, height: 1.4, color: Colors.white70),
+                    style: TextStyle(fontSize: 13, height: 1.4),
                   ),
                 ],
               ),
