@@ -682,14 +682,6 @@ class SupabaseService {
     }
   }
 
-  Future<void> deleteRecipe(String recipeId) async {
-    if (isLiveSupabase) {
-      await _client!.from('recipes').delete().eq('id', recipeId);
-    } else {
-      _mockRecipes.removeWhere((r) => r.id == recipeId);
-    }
-  }
-
   // --- Grocery List Operations ---
   Future<List<GroceryItem>> fetchGroceryItems() async {
     if (isLiveSupabase) {
@@ -915,48 +907,6 @@ class SupabaseService {
           matchedIndices.add(matchIndex);
           amounts.add(amount);
         }
-        remainingInRecipeUnit =
-            (remainingInRecipeUnit - takeInRecipeUnit).clamp(0.0, double.infinity);
-        deductedAny = true;
-
-        details.add({
-          'item_name': name,
-          'pantry_id': match.id,
-          'previous_quantity': match.quantity,
-          'deducted_amount': _roundQty(takeInPantryUnit),
-          'remaining_quantity': newQty,
-          'unit': match.unit,
-          'recipe_amount': _roundQty(takeInRecipeUnit),
-          'recipe_unit': recipeUnit,
-          'status': 'deducted',
-        });
-      }
-
-      if (!anyConvertible) {
-        unitMismatchCount++;
-        details.add({
-          'item_name': name,
-          'deducted_amount': 0,
-          'recipe_amount': amount,
-          'recipe_unit': recipeUnit,
-          'pantry_quantity': firstMismatch?.quantity ?? 0,
-          'unit': firstMismatch?.unit ?? '',
-          'status': 'unit_mismatch',
-        });
-      } else if (deductedAny) {
-        deductedCount++;
-        if (remainingInRecipeUnit > 0.0001) {
-          insufficientCount++;
-        }
-      } else {
-        notFoundCount++;
-        details.add({
-          'item_name': name,
-          'deducted_amount': 0,
-          'recipe_amount': amount,
-          'recipe_unit': recipeUnit,
-          'status': 'not_found',
-        });
       }
 
       if (shortages.isNotEmpty) {
@@ -987,13 +937,5 @@ class SupabaseService {
       };
     }
 
-    return {
-      'success': true,
-      'deducted_items_count': deductedCount,
-      'not_found_count': notFoundCount,
-      'unit_mismatch_count': unitMismatchCount,
-      'insufficient_count': insufficientCount,
-      'details': details,
-    };
   }
 }

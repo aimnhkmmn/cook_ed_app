@@ -678,14 +678,6 @@ class AppProvider extends ChangeNotifier {
     return nextFav;
   }
 
-  Future<void> deleteRecipe(String recipeId) async {
-    await _supabase.deleteRecipe(recipeId);
-    if (_currentRecipe?.id == recipeId) {
-      _currentRecipe = _currentRecipe!.copyWith(id: const Uuid().v4());
-    }
-    await refreshRecipes();
-  }
-
   /// Edits or maps a recipe ingredient to a chosen pantry item.
   /// If the recipe is already saved, persists the updated ingredients immediately.
   Future<void> updateRecipeIngredient({
