@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
+import 'stock_calculator.dart';
 import '../../models/household.dart';
 import '../../models/pantry_item.dart';
 import '../../models/recipe.dart';
@@ -37,22 +38,6 @@ class SupabaseService {
   String? _demoEmail;
   String? _demoFullName;
   Household? _demoHousehold;
-
-  static const Map<String, double> _massToGrams = {
-    'mg': 0.001,
-    'g': 1.0,
-    'kg': 1000.0,
-    'oz': 28.3495,
-    'lb': 453.592,
-  };
-
-  static const Map<String, double> _volumeToMl = {
-    'ml': 1.0,
-    'l': 1000.0,
-    'tsp': 5.0,
-    'tbsp': 15.0,
-    'cup': 240.0,
-  };
 
   bool get _hasClient => _isInitialized && _client != null;
   bool get isSupabaseConfigured => _hasClient;
@@ -259,20 +244,9 @@ class SupabaseService {
     return currentUserFallbackName;
   }
 
-  // --- Unit Conversion Helper for Duplicate Merging ---
-  double? _convertUnit(double amount, String fromUnit, String toUnit) {
-    final f = fromUnit.trim().toLowerCase();
-    final t = toUnit.trim().toLowerCase();
-    if (f == t) return amount;
-
-    if (_massToGrams.containsKey(f) && _massToGrams.containsKey(t)) {
-      return (amount * _massToGrams[f]!) / _massToGrams[t]!;
-    }
-    if (_volumeToMl.containsKey(f) && _volumeToMl.containsKey(t)) {
-      return (amount * _volumeToMl[f]!) / _volumeToMl[t]!;
-    }
-    return null;
-  }
+  // --- Unit Conversion Helper (delegates to shared StockCalculator) ---
+  double? _convertUnit(double amount, String fromUnit, String toUnit) =>
+      StockCalculator.convert(amount, fromUnit, toUnit);
 
   double _roundQty(double value) => double.parse(value.toStringAsFixed(2));
 
@@ -646,39 +620,138 @@ class SupabaseService {
     required int servings,
     required List<Map<String, dynamic>> items,
   }) async {
+    final uid = currentUserId;
+    if (!isAuthenticated || uid == null) {
+      return {
+        'success': false,
+        'message': 'Unauthorized: Please sign in before confirming a meal.',
+      };
+    }
+
     if (isLiveSupabase) {
       final res = await _client!.rpc('deduct_pantry_stock', params: {
-        'p_user_id': currentUserId,
+        'p_user_id': uid,
         'p_recipe_id': recipeId,
         'p_recipe_title': recipeTitle,
         'p_servings': servings,
         'p_items': items,
       });
       return Map<String, dynamic>.from(res);
-    } else {
-      int deductedCount = 0;
-      for (final item in items) {
-        final name = (item['name']?.toString() ?? '').toLowerCase().trim();
-        final amount = (item['amount'] is num) ? (item['amount'] as num).toDouble() : 0.0;
-        if (name.isEmpty || amount <= 0) continue;
-
-        final matchIndex = _mockPantry.indexWhere((p) =>
-            p.normalizedName == name ||
-            name.contains(p.normalizedName) ||
-            p.normalizedName.contains(name));
-
-        if (matchIndex != -1) {
-          final existing = _mockPantry[matchIndex];
-          final newQty = (existing.quantity - amount).clamp(0.0, double.infinity);
-          _mockPantry[matchIndex] = existing.copyWith(quantity: newQty);
-          deductedCount++;
-        }
-      }
-      return {
-        'success': true,
-        'deducted_items_count': deductedCount,
-        'details': 'Deducted $deductedCount items from virtual pantry.'
-      };
     }
+
+    int deductedCount = 0;
+    int notFoundCount = 0;
+    int unitMismatchCount = 0;
+    int insufficientCount = 0;
+    final List<Map<String, dynamic>> details = [];
+
+    for (final item in items) {
+      final name = item['name']?.toString() ?? '';
+      final amount =
+          (item['amount'] is num) ? (item['amount'] as num).toDouble() : 0.0;
+      final recipeUnit =
+          StockCalculator.normalizeUnit(item['unit']?.toString() ?? 'pcs');
+      if (name.trim().isEmpty || amount <= 0) continue;
+
+      final matches = StockCalculator.findMatches(name, _mockPantry);
+      if (matches.isEmpty) {
+        notFoundCount++;
+        details.add({
+          'item_name': name,
+          'deducted_amount': amount,
+          'recipe_unit': recipeUnit,
+          'status': 'not_found',
+        });
+        continue;
+      }
+
+      double remainingInRecipeUnit = amount;
+      bool anyConvertible = false;
+      bool deductedAny = false;
+      PantryItem? firstMismatch;
+
+      for (final match in matches) {
+        final availInRecipeUnit =
+            StockCalculator.convert(match.quantity, match.unit, recipeUnit);
+        if (availInRecipeUnit == null) {
+          firstMismatch ??= match;
+          continue;
+        }
+        anyConvertible = true;
+
+        if (remainingInRecipeUnit <= 0.0001 || match.quantity <= 0) continue;
+
+        final double takeInRecipeUnit;
+        final double takeInPantryUnit;
+        final double newQty;
+        if (availInRecipeUnit <= remainingInRecipeUnit + 0.0001) {
+          takeInRecipeUnit = availInRecipeUnit;
+          takeInPantryUnit = match.quantity;
+          newQty = 0.0;
+        } else {
+          takeInRecipeUnit = remainingInRecipeUnit;
+          takeInPantryUnit =
+              StockCalculator.convert(takeInRecipeUnit, recipeUnit, match.unit)!;
+          newQty = _roundQty((match.quantity - takeInPantryUnit)
+              .clamp(0.0, double.infinity));
+        }
+
+        final idx = _mockPantry.indexWhere((p) => p.id == match.id);
+        if (idx != -1) {
+          _mockPantry[idx] = _mockPantry[idx].copyWith(quantity: newQty);
+        }
+        remainingInRecipeUnit =
+            (remainingInRecipeUnit - takeInRecipeUnit).clamp(0.0, double.infinity);
+        deductedAny = true;
+
+        details.add({
+          'item_name': name,
+          'pantry_id': match.id,
+          'previous_quantity': match.quantity,
+          'deducted_amount': _roundQty(takeInPantryUnit),
+          'remaining_quantity': newQty,
+          'unit': match.unit,
+          'recipe_amount': _roundQty(takeInRecipeUnit),
+          'recipe_unit': recipeUnit,
+          'status': 'deducted',
+        });
+      }
+
+      if (!anyConvertible) {
+        unitMismatchCount++;
+        details.add({
+          'item_name': name,
+          'deducted_amount': 0,
+          'recipe_amount': amount,
+          'recipe_unit': recipeUnit,
+          'pantry_quantity': firstMismatch?.quantity ?? 0,
+          'unit': firstMismatch?.unit ?? '',
+          'status': 'unit_mismatch',
+        });
+      } else if (deductedAny) {
+        deductedCount++;
+        if (remainingInRecipeUnit > 0.0001) {
+          insufficientCount++;
+        }
+      } else {
+        notFoundCount++;
+        details.add({
+          'item_name': name,
+          'deducted_amount': 0,
+          'recipe_amount': amount,
+          'recipe_unit': recipeUnit,
+          'status': 'not_found',
+        });
+      }
+    }
+
+    return {
+      'success': true,
+      'deducted_items_count': deductedCount,
+      'not_found_count': notFoundCount,
+      'unit_mismatch_count': unitMismatchCount,
+      'insufficient_count': insufficientCount,
+      'details': details,
+    };
   }
 }
