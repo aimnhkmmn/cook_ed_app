@@ -105,7 +105,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
                             labelText: 'Full Name',
-                            hintText: 'e.g., Afiq Harraz',
+                            hintText: 'e.g., Paul Muaddib atreides',
                             prefixIcon: Icon(Icons.person_outline_rounded),
                           ),
                           validator: (val) {
