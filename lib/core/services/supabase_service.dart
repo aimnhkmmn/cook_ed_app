@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../constants/app_constants.dart';
+import '../../models/grocery_item.dart';
 import '../../models/household.dart';
 import '../../models/pantry_item.dart';
 import '../../models/recipe.dart';
@@ -32,6 +33,7 @@ class SupabaseService {
   // Offline demo fallback state (only used if Supabase credentials are placeholders or unreachable)
   final List<PantryItem> _mockPantry = [];
   final List<Recipe> _mockRecipes = [];
+  final List<GroceryItem> _mockGrocery = [];
   bool _demoSignedIn = false;
   String? _demoUserId;
   String? _demoEmail;
@@ -342,9 +344,14 @@ class SupabaseService {
     }
   }
 
-  /// Adds [incoming] items while merging duplicates (same normalized name + compatible unit)
-  /// both within the incoming batch and against existing pantry inventory.
-  Future<PantrySaveSummary> upsertOrMergePantryItems(List<PantryItem> incoming) async {
+  /// Adds [incoming] items while merging duplicates:
+  /// - If [mergeTargets] maps `incoming.id -> existingPantryId`, merges directly
+  ///   into that user-chosen pantry item (converting compatible units).
+  /// - Otherwise merges exact normalized-name matches with compatible units.
+  Future<PantrySaveSummary> upsertOrMergePantryItems(
+    List<PantryItem> incoming, {
+    Map<String, String> mergeTargets = const {},
+  }) async {
     final uid = currentUserId;
     if (isLiveSupabase && uid == null) {
       throw Exception('Please sign in before saving pantry items.');
@@ -365,6 +372,26 @@ class SupabaseService {
         name: rawItem.name.trim(),
       );
       if (item.name.isEmpty) continue;
+
+      // 0. Check explicit user-selected merge target (from possible-duplicate prompt).
+      final explicitTargetId = mergeTargets[rawItem.id] ?? mergeTargets[item.id];
+      if (explicitTargetId != null && explicitTargetId.isNotEmpty) {
+        final targetIdx = existing.indexWhere((e) => e.id == explicitTargetId);
+        if (targetIdx != -1) {
+          final target = existing[targetIdx];
+          final converted = _convertUnit(item.quantity, item.unit, target.unit);
+          if (converted != null) {
+            final merged = target.copyWith(
+              quantity: _roundQty(target.quantity + converted),
+              expiryDate: item.expiryDate ?? target.expiryDate,
+            );
+            existing[targetIdx] = merged;
+            toUpdateById[merged.id] = merged;
+            mergedCount++;
+            continue;
+          }
+        }
+      }
 
       // 1. Check existing persisted pantry items for a matching normalized name + compatible unit
       int existingIdx = -1;
@@ -647,20 +674,191 @@ class SupabaseService {
     }
   }
 
-  Future<void> saveRecipe(Recipe recipe) async {
+  Future<Recipe> saveRecipe(Recipe recipe) async {
     final uid = currentUserId ?? '00000000-0000-0000-0000-000000000001';
     final normalizedRecipe = recipe.copyWith(
       id: recipe.id.isNotEmpty ? recipe.id : const Uuid().v4(),
       userId: uid,
     );
     if (isLiveSupabase) {
-      await _client!.from('recipes').insert(normalizedRecipe.toMap());
+      await _client!
+          .from('recipes')
+          .upsert(normalizedRecipe.toMap(), onConflict: 'id');
     } else {
-      _mockRecipes.insert(0, normalizedRecipe);
+      final idx = _mockRecipes.indexWhere((r) => r.id == normalizedRecipe.id);
+      if (idx != -1) {
+        _mockRecipes[idx] = normalizedRecipe;
+      } else {
+        _mockRecipes.insert(0, normalizedRecipe);
+      }
+    }
+    return normalizedRecipe;
+  }
+
+  Future<void> updateRecipeFavorite(String recipeId, bool isFavorite) async {
+    if (isLiveSupabase) {
+      await _client!.from('recipes').update({
+        'is_favorite': isFavorite,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', recipeId);
+    } else {
+      final idx = _mockRecipes.indexWhere((r) => r.id == recipeId);
+      if (idx != -1) {
+        _mockRecipes[idx] = _mockRecipes[idx].copyWith(isFavorite: isFavorite);
+      }
     }
   }
 
-  // --- Meal Confirmation & Atomic Stock Deduction ---
+  Future<void> deleteRecipe(String recipeId) async {
+    if (isLiveSupabase) {
+      await _client!.from('recipes').delete().eq('id', recipeId);
+    } else {
+      _mockRecipes.removeWhere((r) => r.id == recipeId);
+    }
+  }
+
+  // --- Grocery List Operations ---
+  Future<List<GroceryItem>> fetchGroceryItems() async {
+    if (isLiveSupabase) {
+      final res = await _client!
+          .from('grocery_items')
+          .select()
+          .order('is_checked', ascending: true)
+          .order('created_at', ascending: false);
+      return (res as List)
+          .map((map) => GroceryItem.fromMap(Map<String, dynamic>.from(map)))
+          .toList();
+    } else {
+      return List.unmodifiable(_mockGrocery);
+    }
+  }
+
+  Future<PantrySaveSummary> upsertOrMergeGroceryItems(
+      List<GroceryItem> incoming) async {
+    final uid = currentUserId;
+    if (isLiveSupabase && uid == null) {
+      throw Exception('Please sign in before saving grocery items.');
+    }
+    final effectiveUid = uid ?? '00000000-0000-0000-0000-000000000001';
+
+    final existing = List<GroceryItem>.from(await fetchGroceryItems());
+    final List<GroceryItem> toInsert = [];
+    final Map<String, GroceryItem> toUpdateById = {};
+    int addedCount = 0;
+    int mergedCount = 0;
+
+    for (final rawItem in incoming) {
+      final item = rawItem.copyWith(
+        id: rawItem.id.isNotEmpty ? rawItem.id : const Uuid().v4(),
+        userId: effectiveUid,
+        name: rawItem.name.trim(),
+      );
+      if (item.name.isEmpty) continue;
+
+      int existingIdx = -1;
+      double? convertedToExisting;
+      for (int i = 0; i < existing.length; i++) {
+        if (!existing[i].isChecked &&
+            existing[i].normalizedName == item.normalizedName) {
+          final converted =
+              _convertUnit(item.quantity, item.unit, existing[i].unit);
+          if (converted != null) {
+            existingIdx = i;
+            convertedToExisting = converted;
+            break;
+          }
+        }
+      }
+
+      if (existingIdx != -1 && convertedToExisting != null) {
+        final target = existing[existingIdx];
+        final merged = target.copyWith(
+          quantity: _roundQty(target.quantity + convertedToExisting),
+          sourceRecipeTitle: item.sourceRecipeTitle ?? target.sourceRecipeTitle,
+        );
+        existing[existingIdx] = merged;
+        toUpdateById[merged.id] = merged;
+        mergedCount++;
+        continue;
+      }
+
+      int batchIdx = -1;
+      double? convertedToBatch;
+      for (int i = 0; i < toInsert.length; i++) {
+        if (toInsert[i].normalizedName == item.normalizedName) {
+          final converted =
+              _convertUnit(item.quantity, item.unit, toInsert[i].unit);
+          if (converted != null) {
+            batchIdx = i;
+            convertedToBatch = converted;
+            break;
+          }
+        }
+      }
+
+      if (batchIdx != -1 && convertedToBatch != null) {
+        final target = toInsert[batchIdx];
+        toInsert[batchIdx] = target.copyWith(
+          quantity: _roundQty(target.quantity + convertedToBatch),
+          sourceRecipeTitle: item.sourceRecipeTitle ?? target.sourceRecipeTitle,
+        );
+        mergedCount++;
+        continue;
+      }
+
+      toInsert.add(item);
+      addedCount++;
+    }
+
+    for (final updated in toUpdateById.values) {
+      await updateGroceryItem(updated);
+    }
+    if (toInsert.isNotEmpty) {
+      if (isLiveSupabase) {
+        await _client!
+            .from('grocery_items')
+            .insert(toInsert.map((i) => i.toMap()).toList());
+      } else {
+        _mockGrocery.insertAll(0, toInsert);
+      }
+    }
+
+    return PantrySaveSummary(addedCount: addedCount, mergedCount: mergedCount);
+  }
+
+  Future<void> updateGroceryItem(GroceryItem item) async {
+    if (isLiveSupabase) {
+      await _client!
+          .from('grocery_items')
+          .update(item.toUpdateMap())
+          .eq('id', item.id);
+    } else {
+      final idx = _mockGrocery.indexWhere((g) => g.id == item.id);
+      if (idx != -1) {
+        _mockGrocery[idx] = item;
+      }
+    }
+  }
+
+  Future<void> deleteGroceryItem(String itemId) async {
+    if (isLiveSupabase) {
+      await _client!.from('grocery_items').delete().eq('id', itemId);
+    } else {
+      _mockGrocery.removeWhere((g) => g.id == itemId);
+    }
+  }
+
+  Future<void> deleteGroceryItems(List<String> itemIds) async {
+    if (itemIds.isEmpty) return;
+    if (isLiveSupabase) {
+      await _client!.from('grocery_items').delete().inFilter('id', itemIds);
+    } else {
+      final idSet = itemIds.toSet();
+      _mockGrocery.removeWhere((g) => idSet.contains(g.id));
+    }
+  }
+
+  // --- Meal Confirmation & Strict Atomic Stock Deduction ---
   Future<Map<String, dynamic>> deductPantryStock({
     required String recipeTitle,
     String? recipeId,
@@ -677,28 +875,77 @@ class SupabaseService {
       });
       return Map<String, dynamic>.from(res);
     } else {
-      int deductedCount = 0;
+      // Pass 1: Strict validation — abort without deducting anything if any item is missing/short.
+      final shortages = <Map<String, dynamic>>[];
+      final matchedIndices = <int>[];
+      final amounts = <double>[];
+
       for (final item in items) {
+        final pantryId = item['pantry_id']?.toString();
         final name = (item['name']?.toString() ?? '').toLowerCase().trim();
-        final amount = (item['amount'] is num) ? (item['amount'] as num).toDouble() : 0.0;
-        if (name.isEmpty || amount <= 0) continue;
+        final amount =
+            (item['amount'] is num) ? (item['amount'] as num).toDouble() : 0.0;
+        final unit = item['unit']?.toString() ?? 'pcs';
+        if (amount <= 0) continue;
 
-        final matchIndex = _mockPantry.indexWhere((p) =>
-            p.normalizedName == name ||
-            name.contains(p.normalizedName) ||
-            p.normalizedName.contains(name));
+        int matchIndex = -1;
+        if (pantryId != null && pantryId.isNotEmpty) {
+          matchIndex = _mockPantry.indexWhere((p) => p.id == pantryId);
+        } else {
+          matchIndex = _mockPantry.indexWhere((p) =>
+              p.normalizedName == name ||
+              name.contains(p.normalizedName) ||
+              p.normalizedName.contains(name));
+        }
 
-        if (matchIndex != -1) {
-          final existing = _mockPantry[matchIndex];
-          final newQty = (existing.quantity - amount).clamp(0.0, double.infinity);
-          _mockPantry[matchIndex] = existing.copyWith(quantity: newQty);
-          deductedCount++;
+        if (matchIndex == -1) {
+          shortages.add({
+            'item_name': item['name']?.toString() ?? name,
+            'required_amount': amount,
+            'available_amount': 0,
+            'unit': unit,
+            'reason': 'missing',
+          });
+        } else if (_mockPantry[matchIndex].quantity + 0.0001 < amount) {
+          shortages.add({
+            'item_name': item['name']?.toString() ?? name,
+            'pantry_name': _mockPantry[matchIndex].name,
+            'required_amount': amount,
+            'available_amount': _mockPantry[matchIndex].quantity,
+            'unit': _mockPantry[matchIndex].unit,
+            'reason': 'insufficient',
+          });
+        } else {
+          matchedIndices.add(matchIndex);
+          amounts.add(amount);
         }
       }
+
+      if (shortages.isNotEmpty) {
+        return {
+          'success': false,
+          'blocked': true,
+          'message':
+              'Cannot cook yet: some ingredients are missing or insufficient in your pantry.',
+          'shortages': shortages,
+        };
+      }
+
+      // Pass 2: Deduct all validated items.
+      for (int i = 0; i < matchedIndices.length; i++) {
+        final idx = matchedIndices[i];
+        final existing = _mockPantry[idx];
+        final newQty = _roundQty(
+          (existing.quantity - amounts[i]).clamp(0.0, double.infinity),
+        );
+        _mockPantry[idx] = existing.copyWith(quantity: newQty);
+      }
+
       return {
         'success': true,
-        'deducted_items_count': deductedCount,
-        'details': 'Deducted $deductedCount items from virtual pantry.'
+        'deducted_items_count': matchedIndices.length,
+        'details':
+            'Deducted ${matchedIndices.length} items from virtual pantry.'
       };
     }
   }

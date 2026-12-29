@@ -163,4 +163,131 @@ void main() {
       expect(formatAmount(0.25), '0.25');
     });
   });
+
+  group('manual pantry mapping & deduction plan', () {
+    test('uses mapped pantry item instead of name match (Chicken Breast -> Whole Chicken)', () {
+      final wholeChicken = PantryItem(
+        id: 'p-whole',
+        userId: 'u',
+        name: 'Whole Chicken',
+        quantity: 1.5,
+        unit: 'kg',
+      );
+      final mappedIng = Ingredient(
+        name: 'Chicken Breast',
+        amount: 500,
+        unit: 'g',
+        mappedPantryId: wholeChicken.id,
+        mappedPantryName: wholeChicken.name,
+      );
+
+      final statuses = StockCalculator.check(
+        recipe: recipe([mappedIng], servings: 2),
+        targetServings: 2,
+        pantryItems: [wholeChicken],
+      );
+      expect(statuses.first.badgeType, StockBadgeType.adequate);
+      expect(statuses.first.isManuallyMapped, isTrue);
+      expect(statuses.first.matchedPantryName, 'Whole Chicken');
+      expect(statuses.first.pantryAmount, 1500);
+
+      final plan = StockCalculator.buildDeductionPlan(
+        recipe: recipe([mappedIng], servings: 2),
+        targetServings: 2,
+        pantryItems: [wholeChicken],
+      );
+      expect(plan, isNotNull);
+      expect(plan!.length, 1);
+      expect(plan.first['pantry_id'], 'p-whole');
+      expect(plan.first['amount'], 0.5);
+      expect(plan.first['unit'], 'kg');
+    });
+
+    test('blocks deduction plan when stock is insufficient or missing', () {
+      final items = [pantry('Garlic', 2, 'cloves')];
+      final rec = recipe([
+        Ingredient(name: 'Garlic', amount: 4, unit: 'cloves'),
+      ]);
+
+      final plan = StockCalculator.buildDeductionPlan(
+        recipe: rec,
+        targetServings: 2,
+        pantryItems: items,
+      );
+      expect(plan, isNull);
+
+      final status = StockCalculator.check(
+        recipe: rec,
+        targetServings: 2,
+        pantryItems: items,
+      ).first;
+      expect(status.shortageAmount, 2);
+    });
+
+    test('aggregates two ingredients mapped to the same pantry item and blocks overdraw', () {
+      final wholeChicken = PantryItem(
+        id: 'p-whole',
+        userId: 'u',
+        name: 'Whole Chicken',
+        quantity: 600,
+        unit: 'g',
+      );
+      final rec = recipe([
+        Ingredient(
+          name: 'Chicken Breast',
+          amount: 400,
+          unit: 'g',
+          mappedPantryId: 'p-whole',
+          mappedPantryName: 'Whole Chicken',
+        ),
+        Ingredient(
+          name: 'Chicken Thigh',
+          amount: 300,
+          unit: 'g',
+          mappedPantryId: 'p-whole',
+          mappedPantryName: 'Whole Chicken',
+        ),
+      ]);
+
+      expect(
+        StockCalculator.buildDeductionPlan(
+          recipe: rec,
+          targetServings: 2,
+          pantryItems: [wholeChicken],
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('possible duplicate suggestions', () {
+    test('suggests Fresh Milk when adding Full Cream Milk', () {
+      final existing = [pantry('Fresh Milk', 1, 'l')];
+      final candidates =
+          StockCalculator.findPossibleDuplicates('Full Cream Milk', existing);
+      expect(candidates.map((p) => p.name), ['Fresh Milk']);
+    });
+
+    test('suggests Eggs when adding Egg and flags as strong match', () {
+      final existing = [pantry('Eggs', 10, 'pcs')];
+      final candidates =
+          StockCalculator.findPossibleDuplicates('Egg', existing);
+      expect(candidates.map((p) => p.name), ['Eggs']);
+      expect(StockCalculator.isStrongDuplicateMatch('Egg', 'Eggs'), isTrue);
+    });
+
+    test('ignores generic descriptors so Red Pepper does not match Red Onion', () {
+      final existing = [pantry('Red Onion', 3, 'pcs')];
+      final candidates =
+          StockCalculator.findPossibleDuplicates('Red Pepper', existing);
+      expect(candidates, isEmpty);
+    });
+
+    test('skips prompt when exact normalized name already exists', () {
+      final existing = [pantry('Milk', 1, 'l')];
+      final candidates =
+          StockCalculator.findPossibleDuplicates(' milk ', existing);
+      expect(candidates, isEmpty);
+    });
+  });
 }

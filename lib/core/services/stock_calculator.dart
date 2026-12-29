@@ -1,3 +1,4 @@
+import '../../models/ingredient.dart';
 import '../../models/pantry_item.dart';
 import '../../models/recipe.dart';
 import '../../models/stock_status.dart';
@@ -88,6 +89,77 @@ class StockCalculator {
   static bool _isSubset(List<String> small, List<String> big) =>
       small.isNotEmpty && big.toSet().containsAll(small);
 
+  // Generic descriptors/containers ignored when suggesting possible duplicates
+  // so e.g. "Red Pepper" does not suggest "Red Onion", while "Full Cream Milk"
+  // still suggests "Fresh Milk" via the shared token "milk".
+  static const Set<String> _descriptorStopWords = {
+    'fresh', 'whole', 'organic', 'raw', 'dried', 'frozen', 'canned',
+    'sliced', 'diced', 'chopped', 'minced', 'ground', 'crushed', 'grated',
+    'red', 'green', 'yellow', 'white', 'black', 'brown', 'blue',
+    'large', 'small', 'medium', 'mini', 'baby', 'big',
+    'extra', 'virgin', 'low', 'fat', 'free', 'light', 'dark', 'full',
+    'cream', 'sweet', 'hot', 'cold', 'spicy', 'mild', 'salted', 'unsalted',
+    'cooked', 'boiled', 'fried', 'roasted',
+    'pack', 'packet', 'bag', 'box', 'bottle', 'can', 'jar', 'tin', 'net',
+    'of', 'and', 'in', 'with', 'the', 'for',
+  };
+
+  /// True when two names have the exact same singularized word tokens
+  /// (e.g. "Egg" vs "Eggs", "Fresh Garlic" vs "Garlic Fresh").
+  static bool isStrongDuplicateMatch(String a, String b) {
+    final ta = nameTokens(a).toSet();
+    final tb = nameTokens(b).toSet();
+    return ta.isNotEmpty && ta.length == tb.length && ta.containsAll(tb);
+  }
+
+  /// Finds existing pantry items with a *different* normalized name that look
+  /// like possible duplicates of [itemName] (e.g. "Full Cream Milk" -> "Fresh Milk",
+  /// "Egg" -> "Eggs"). Returns an empty list if an exact normalized-name match
+  /// already exists (since exact matches auto-merge without prompting).
+  static List<PantryItem> findPossibleDuplicates(
+    String itemName,
+    List<PantryItem> existing,
+  ) {
+    final normIncoming = itemName.trim().toLowerCase();
+    if (normIncoming.isEmpty) return [];
+
+    // Exact normalized name matches already auto-merge silently.
+    if (existing.any((p) => p.normalizedName == normIncoming)) {
+      return [];
+    }
+
+    final incomingTokens = nameTokens(itemName).toSet();
+    final incomingMeaningful = incomingTokens
+        .where((t) => t.length >= 3 && !_descriptorStopWords.contains(t))
+        .toSet();
+    if (incomingMeaningful.isEmpty && incomingTokens.isEmpty) return [];
+
+    final scored = <({PantryItem item, int score})>[];
+    for (final p in existing) {
+      final pt = nameTokens(p.name).toSet();
+      if (pt.isEmpty) continue;
+
+      final isStrong =
+          incomingTokens.length == pt.length && incomingTokens.containsAll(pt);
+      final pMeaningful = pt
+          .where((t) => t.length >= 3 && !_descriptorStopWords.contains(t))
+          .toSet();
+      final sharedCount = incomingMeaningful.intersection(pMeaningful).length;
+
+      if (isStrong || sharedCount > 0) {
+        scored.add((item: p, score: (isStrong ? 100 : 0) + sharedCount));
+      }
+    }
+
+    scored.sort((a, b) {
+      final byScore = b.score.compareTo(a.score);
+      if (byScore != 0) return byScore;
+      return a.item.name.toLowerCase().compareTo(b.item.name.toLowerCase());
+    });
+
+    return scored.map((e) => e.item).toList();
+  }
+
   /// All pantry items that match [ingredientName].
   /// Exact (same words) matches win; otherwise whole-word containment
   /// ("Garlic" matches "Fresh Garlic Bulb", but "oil" no longer matches "boiled").
@@ -110,6 +182,25 @@ class StockCalculator {
     return exact.isNotEmpty ? exact : partial;
   }
 
+  /// Resolves the pantry items to use for a single [ingredient]:
+  /// if [ingredient.mappedPantryId] is set and still exists in [pantry],
+  /// uses that exact item; otherwise falls back to [findMatches].
+  static List<PantryItem> resolveMatches(
+    Ingredient ingredient,
+    List<PantryItem> pantry,
+  ) {
+    if (ingredient.hasManualMapping) {
+      for (final p in pantry) {
+        if (p.id == ingredient.mappedPantryId) {
+          return [p];
+        }
+      }
+      // Mapped item was deleted from pantry — treat as missing until re-linked.
+      return [];
+    }
+    return findMatches(ingredient.name, pantry);
+  }
+
   /// Scales the recipe to [targetServings] and checks each ingredient
   /// against the pantry.
   static List<IngredientStockStatus> check({
@@ -123,7 +214,7 @@ class StockCalculator {
 
     for (final ing in recipe.ingredients) {
       final needed = double.parse((ing.amount * scaleFactor).toStringAsFixed(2));
-      final matches = findMatches(ing.name, pantryItems);
+      final matches = resolveMatches(ing, pantryItems);
 
       if (matches.isEmpty) {
         results.add(IngredientStockStatus(
@@ -134,6 +225,10 @@ class StockCalculator {
           pantryUnit: ing.unit,
           badgeType: StockBadgeType.missing,
           difference: -needed,
+          matchedPantryId: ing.mappedPantryId,
+          matchedPantryName: ing.mappedPantryName,
+          isManuallyMapped: ing.hasManualMapping,
+          category: ing.category,
         ));
         continue;
       }
@@ -158,6 +253,10 @@ class StockCalculator {
           pantryUnit: matches.first.unit,
           badgeType: StockBadgeType.unitMismatch,
           difference: 0.0,
+          matchedPantryId: matches.first.id,
+          matchedPantryName: matches.first.name,
+          isManuallyMapped: ing.hasManualMapping,
+          category: ing.category,
         ));
         continue;
       }
@@ -180,8 +279,97 @@ class StockCalculator {
         pantryUnit: ing.unit, // shown in the recipe's unit after conversion
         badgeType: badge,
         difference: double.parse((total - needed).toStringAsFixed(2)),
+        matchedPantryId: matches.first.id,
+        matchedPantryName: matches.first.name,
+        isManuallyMapped: ing.hasManualMapping,
+        category: ing.category,
       ));
     }
     return results;
+  }
+
+  /// Builds deduction payloads converted into each matched pantry item's unit.
+  /// Returns null if any ingredient is missing, insufficient, or has mismatched units.
+  static List<Map<String, dynamic>>? buildDeductionPlan({
+    required Recipe recipe,
+    required int targetServings,
+    required List<PantryItem> pantryItems,
+  }) {
+    final base = recipe.defaultServings > 0 ? recipe.defaultServings : 2;
+    final scaleFactor = targetServings / base;
+
+    // Track remaining balance per pantry item ID so two ingredients mapped to
+    // the same pantry item cannot overdraw it.
+    final remainingById = <String, double>{
+      for (final p in pantryItems) p.id: p.quantity,
+    };
+    final plan = <Map<String, dynamic>>[];
+
+    for (final ing in recipe.ingredients) {
+      var remainingNeeded =
+          double.parse((ing.amount * scaleFactor).toStringAsFixed(4));
+      if (remainingNeeded <= 0) continue;
+
+      final matches = resolveMatches(ing, pantryItems);
+      if (matches.isEmpty) return null;
+
+      bool anyComparable = false;
+      for (final m in matches) {
+        if (remainingNeeded <= _epsilon) break;
+        final availableInPantryUnit = remainingById[m.id] ?? 0.0;
+        if (availableInPantryUnit <= _epsilon) continue;
+
+        final neededInPantryUnit = convert(remainingNeeded, ing.unit, m.unit);
+        if (neededInPantryUnit == null) continue;
+        anyComparable = true;
+
+        final takeInPantryUnit = neededInPantryUnit <= availableInPantryUnit
+            ? neededInPantryUnit
+            : availableInPantryUnit;
+        final roundedTake = double.parse(takeInPantryUnit.toStringAsFixed(4));
+        if (roundedTake <= 0) continue;
+
+        remainingById[m.id] =
+            (availableInPantryUnit - roundedTake).clamp(0.0, double.infinity);
+
+        final takenInRecipeUnit = convert(roundedTake, m.unit, ing.unit) ?? 0.0;
+        remainingNeeded =
+            (remainingNeeded - takenInRecipeUnit).clamp(0.0, double.infinity);
+
+        plan.add({
+          'pantry_id': m.id,
+          'name': ing.name,
+          'pantry_name': m.name,
+          'amount': double.parse(roundedTake.toStringAsFixed(2)),
+          'unit': m.unit,
+        });
+      }
+
+      if (!anyComparable || remainingNeeded > 0.01) {
+        return null;
+      }
+    }
+
+    // Aggregate deductions per pantry_id so two ingredients sharing one pantry
+    // item are validated atomically as a combined total.
+    final aggregated = <String, Map<String, dynamic>>{};
+    for (final entry in plan) {
+      final pid = entry['pantry_id'] as String;
+      if (aggregated.containsKey(pid)) {
+        final existing = aggregated[pid]!;
+        final combinedAmount =
+            (existing['amount'] as double) + (entry['amount'] as double);
+        existing['amount'] = double.parse(combinedAmount.toStringAsFixed(2));
+        final names = existing['name'] as String;
+        final nextName = entry['name'] as String;
+        if (!names.contains(nextName)) {
+          existing['name'] = '$names, $nextName';
+        }
+      } else {
+        aggregated[pid] = Map<String, dynamic>.from(entry);
+      }
+    }
+
+    return aggregated.values.toList();
   }
 }

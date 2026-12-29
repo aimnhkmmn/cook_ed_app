@@ -6,7 +6,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../core/services/supabase_service.dart';
 import '../core/services/api_service.dart';
+import '../core/services/stock_calculator.dart';
+import '../models/grocery_item.dart';
 import '../models/household.dart';
+import '../models/ingredient.dart';
 import '../models/pantry_item.dart';
 import '../models/recipe.dart';
 import '../models/stock_status.dart';
@@ -25,12 +28,14 @@ class AppProvider extends ChangeNotifier {
   String _selectedCategory = 'All';
   String _searchQuery = '';
   bool _onlyExpiringFilter = false;
+  bool _onlyFavoritesFilter = false;
 
   String? _currentUserName;
   Household? _currentHousehold;
   List<HouseholdMember> _householdMembers = [];
 
   List<PantryItem> _pantryItems = [];
+  List<GroceryItem> _groceryItems = [];
   List<Recipe> _savedRecipes = [];
   Recipe? _currentRecipe;
   int _targetServings = 2;
@@ -48,8 +53,19 @@ class AppProvider extends ChangeNotifier {
   String get selectedCategory => _selectedCategory;
   String get searchQuery => _searchQuery;
   bool get onlyExpiringFilter => _onlyExpiringFilter;
+  bool get onlyFavoritesFilter => _onlyFavoritesFilter;
   List<PantryItem> get pantryItems => _pantryItems;
+  List<GroceryItem> get groceryItems => _groceryItems;
+  int get uncheckedGroceryCount =>
+      _groceryItems.where((g) => !g.isChecked).length;
+  int get checkedGroceryCount => _groceryItems.where((g) => g.isChecked).length;
   List<Recipe> get savedRecipes => _savedRecipes;
+  List<Recipe> get filteredSavedRecipes {
+    if (!_onlyFavoritesFilter) return _savedRecipes;
+    return _savedRecipes.where((r) => r.isFavorite).toList();
+  }
+  int get favoriteRecipesCount =>
+      _savedRecipes.where((r) => r.isFavorite).length;
   Recipe? get currentRecipe => _currentRecipe;
   int get targetServings => _targetServings;
   bool get isIngesting => _isIngesting;
@@ -59,7 +75,8 @@ class AppProvider extends ChangeNotifier {
   bool get isSupabaseConfigured => _supabase.isSupabaseConfigured;
   bool get isLiveSupabase => _supabase.isLiveSupabase;
   String? get currentUserEmail => _supabase.currentUserEmail;
-  String? get currentUserName => _currentUserName ?? _supabase.currentUserFallbackName;
+  String? get currentUserName =>
+      _currentUserName ?? _supabase.currentUserFallbackName;
   Household? get currentHousehold => _currentHousehold;
   List<HouseholdMember> get householdMembers => _householdMembers;
 
@@ -76,6 +93,9 @@ class AppProvider extends ChangeNotifier {
     _api.baseUrl = url;
     notifyListeners();
   }
+
+  bool isRecipeSaved(String recipeId) =>
+      _savedRecipes.any((r) => r.id == recipeId);
 
   // Filtered Pantry Items
   List<PantryItem> get filteredPantryItems {
@@ -140,6 +160,7 @@ class AppProvider extends ChangeNotifier {
     _currentUserName = await _supabase.fetchProfileFullName();
     await refreshHousehold();
     await refreshPantry();
+    await refreshGroceryList();
     await refreshRecipes();
     notifyListeners();
   }
@@ -149,11 +170,13 @@ class AppProvider extends ChangeNotifier {
     _currentHousehold = null;
     _householdMembers = [];
     _pantryItems = [];
+    _groceryItems = [];
     _savedRecipes = [];
     _currentRecipe = null;
     _selectedCategory = 'All';
     _searchQuery = '';
     _onlyExpiringFilter = false;
+    _onlyFavoritesFilter = false;
   }
 
   @override
@@ -233,6 +256,7 @@ class AppProvider extends ChangeNotifier {
       _householdMembers =
           await _supabase.fetchHouseholdMembers(_currentHousehold!.id);
       await refreshPantry();
+      await refreshGroceryList();
       _setLoading(false);
       return null;
     } catch (e) {
@@ -248,6 +272,7 @@ class AppProvider extends ChangeNotifier {
       _householdMembers =
           await _supabase.fetchHouseholdMembers(_currentHousehold!.id);
       await refreshPantry();
+      await refreshGroceryList();
       _setLoading(false);
       return null;
     } catch (e) {
@@ -265,6 +290,7 @@ class AppProvider extends ChangeNotifier {
       _currentHousehold = null;
       _householdMembers = [];
       await refreshPantry();
+      await refreshGroceryList();
       _setLoading(false);
       return null;
     } catch (e) {
@@ -294,6 +320,11 @@ class AppProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setOnlyFavoritesFilter(bool value) {
+    _onlyFavoritesFilter = value;
+    notifyListeners();
+  }
+
   void setTargetServings(int servings) {
     if (servings > 0 && servings <= 30) {
       _targetServings = servings;
@@ -318,12 +349,17 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
+  List<PantryItem> findPossiblePantryDuplicates(String itemName) {
+    return StockCalculator.findPossibleDuplicates(itemName, _pantryItems);
+  }
+
   Future<PantrySaveSummary> addPantryItem({
     required String name,
     required double quantity,
     required String unit,
     String category = 'Other',
     DateTime? expiryDate,
+    String? mergeIntoPantryId,
   }) async {
     final newItem = PantryItem(
       id: const Uuid().v4(),
@@ -336,7 +372,12 @@ class AppProvider extends ChangeNotifier {
       expiryDate: expiryDate,
       createdAt: DateTime.now(),
     );
-    final summary = await _supabase.upsertOrMergePantryItems([newItem]);
+    final summary = await _supabase.upsertOrMergePantryItems(
+      [newItem],
+      mergeTargets: mergeIntoPantryId != null
+          ? {newItem.id: mergeIntoPantryId}
+          : const {},
+    );
     await refreshPantry();
     return summary;
   }
@@ -372,14 +413,20 @@ class AppProvider extends ChangeNotifier {
     await refreshPantry();
   }
 
-  Future<PantrySaveSummary> addReceiptItems(List<ReceiptScannedItem> items) async {
+  Future<PantrySaveSummary> addReceiptItems(
+    List<ReceiptScannedItem> items, {
+    Map<int, String> mergeTargetsByIndex = const {},
+  }) async {
     final List<PantryItem> toSave = [];
+    final Map<String, String> mergeTargets = {};
     final now = DateTime.now();
 
-    for (final scanned in items) {
+    for (int i = 0; i < items.length; i++) {
+      final scanned = items[i];
       if (scanned.isSelected && scanned.name.trim().isNotEmpty) {
+        final newId = const Uuid().v4();
         toSave.add(PantryItem(
-          id: const Uuid().v4(),
+          id: newId,
           userId: _supabase.currentUserId ?? const Uuid().v4(),
           householdId: _currentHousehold?.id,
           name: scanned.name.trim(),
@@ -388,6 +435,10 @@ class AppProvider extends ChangeNotifier {
           category: scanned.category,
           createdAt: now,
         ));
+        final chosenTarget = mergeTargetsByIndex[i];
+        if (chosenTarget != null && chosenTarget.isNotEmpty) {
+          mergeTargets[newId] = chosenTarget;
+        }
       }
     }
 
@@ -395,8 +446,133 @@ class AppProvider extends ChangeNotifier {
       throw Exception('Please select at least one valid grocery item to save.');
     }
 
-    final summary = await _supabase.upsertOrMergePantryItems(toSave);
+    final summary = await _supabase.upsertOrMergePantryItems(
+      toSave,
+      mergeTargets: mergeTargets,
+    );
     await refreshPantry();
+    return summary;
+  }
+
+  // --- Grocery List Actions ---
+  Future<void> refreshGroceryList() async {
+    try {
+      _groceryItems = await _supabase.fetchGroceryItems();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error fetching grocery list: $e');
+    }
+  }
+
+  Future<PantrySaveSummary> addGroceryItem({
+    required String name,
+    required double quantity,
+    required String unit,
+    String category = 'Other',
+    String? sourceRecipeTitle,
+  }) async {
+    final item = GroceryItem(
+      id: const Uuid().v4(),
+      userId: _supabase.currentUserId ?? const Uuid().v4(),
+      householdId: _currentHousehold?.id,
+      name: name.trim(),
+      quantity: quantity > 0 ? quantity : 1.0,
+      unit: unit,
+      category: category,
+      sourceRecipeTitle: sourceRecipeTitle,
+      createdAt: DateTime.now(),
+    );
+    final summary = await _supabase.upsertOrMergeGroceryItems([item]);
+    await refreshGroceryList();
+    return summary;
+  }
+
+  Future<PantrySaveSummary> addMissingIngredientsToGroceryList({
+    required Recipe recipe,
+    required List<IngredientStockStatus> stockStatusList,
+  }) async {
+    final uid = _supabase.currentUserId ?? const Uuid().v4();
+    final now = DateTime.now();
+    final itemsToAdd = <GroceryItem>[];
+
+    for (final status in stockStatusList) {
+      if (status.badgeType == StockBadgeType.adequate) continue;
+      final buyAmount = status.shortageAmount;
+      if (buyAmount <= 0) continue;
+      itemsToAdd.add(GroceryItem(
+        id: const Uuid().v4(),
+        userId: uid,
+        householdId: _currentHousehold?.id,
+        name: status.ingredientName.trim(),
+        quantity: buyAmount,
+        unit: status.requiredUnit,
+        category: status.category,
+        sourceRecipeTitle: recipe.title,
+        createdAt: now,
+      ));
+    }
+
+    if (itemsToAdd.isEmpty) {
+      return const PantrySaveSummary(addedCount: 0, mergedCount: 0);
+    }
+
+    final summary = await _supabase.upsertOrMergeGroceryItems(itemsToAdd);
+    await refreshGroceryList();
+    return summary;
+  }
+
+  Future<void> toggleGroceryItemChecked(GroceryItem item) async {
+    final updated = item.copyWith(isChecked: !item.isChecked);
+    await _supabase.updateGroceryItem(updated);
+    await refreshGroceryList();
+  }
+
+  Future<void> updateGroceryItem({
+    required GroceryItem existing,
+    required String name,
+    required double quantity,
+    required String unit,
+    required String category,
+  }) async {
+    final updated = existing.copyWith(
+      name: name.trim(),
+      quantity: quantity > 0 ? quantity : 1.0,
+      unit: unit,
+      category: category,
+    );
+    await _supabase.updateGroceryItem(updated);
+    await refreshGroceryList();
+  }
+
+  Future<void> deleteGroceryItem(String itemId) async {
+    await _supabase.deleteGroceryItem(itemId);
+    await refreshGroceryList();
+  }
+
+  Future<PantrySaveSummary> moveCheckedGroceryItemsToPantry() async {
+    final checked = _groceryItems.where((g) => g.isChecked).toList();
+    if (checked.isEmpty) {
+      return const PantrySaveSummary(addedCount: 0, mergedCount: 0);
+    }
+    final uid = _supabase.currentUserId ?? const Uuid().v4();
+    final now = DateTime.now();
+    final pantryBatch = checked
+        .map((g) => PantryItem(
+              id: const Uuid().v4(),
+              userId: uid,
+              householdId: _currentHousehold?.id,
+              name: g.name,
+              quantity: g.quantity,
+              unit: g.unit,
+              category: g.category,
+              createdAt: now,
+            ))
+        .toList();
+
+    final summary = await _supabase.upsertOrMergePantryItems(pantryBatch);
+    await _supabase.deleteGroceryItems(checked.map((g) => g.id).toList());
+    await refreshPantry();
+    await refreshGroceryList();
     return summary;
   }
 
@@ -423,6 +599,8 @@ class AppProvider extends ChangeNotifier {
   }
 
   // --- Video Recipe Ingestion Action ---
+  // Leaves recipe unsaved so the user can review, swap/edit ingredients,
+  // and explicitly Save to Menu or add to Favorites.
   Future<Recipe?> ingestVideoUrl(String url) async {
     _isIngesting = true;
     _errorMessage = null;
@@ -451,9 +629,6 @@ class AppProvider extends ChangeNotifier {
       _currentRecipe = recipe;
       _targetServings = recipe.defaultServings;
 
-      await _supabase.saveRecipe(recipe);
-      await refreshRecipes();
-
       _ingestStatusText = 'Recipe ready!';
       _ingestProgress = 1.0;
       _isIngesting = false;
@@ -467,7 +642,7 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
-  // --- Saved Recipes Actions ---
+  // --- Saved Recipes & Favorites Actions ---
   Future<void> refreshRecipes() async {
     try {
       _savedRecipes = await _supabase.fetchSavedRecipes();
@@ -477,7 +652,63 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
-  // --- Meal Confirmation & Atomic Stock Deduction ---
+  Future<Recipe> saveRecipe(Recipe recipe) async {
+    final saved = await _supabase.saveRecipe(recipe);
+    if (_currentRecipe?.id == saved.id) {
+      _currentRecipe = saved;
+    }
+    await refreshRecipes();
+    return saved;
+  }
+
+  Future<bool> toggleFavoriteRecipe(Recipe recipe) async {
+    final nextFav = !recipe.isFavorite;
+    final updated = recipe.copyWith(isFavorite: nextFav);
+
+    if (isRecipeSaved(recipe.id)) {
+      await _supabase.updateRecipeFavorite(recipe.id, nextFav);
+      if (_currentRecipe?.id == recipe.id) {
+        _currentRecipe = updated;
+      }
+      await refreshRecipes();
+    } else {
+      // Favoriting an unsaved parsed recipe automatically saves it to menu.
+      await saveRecipe(updated);
+    }
+    return nextFav;
+  }
+
+  Future<void> deleteRecipe(String recipeId) async {
+    await _supabase.deleteRecipe(recipeId);
+    if (_currentRecipe?.id == recipeId) {
+      _currentRecipe = _currentRecipe!.copyWith(id: const Uuid().v4());
+    }
+    await refreshRecipes();
+  }
+
+  /// Edits or maps a recipe ingredient to a chosen pantry item.
+  /// If the recipe is already saved, persists the updated ingredients immediately.
+  Future<void> updateRecipeIngredient({
+    required int index,
+    required Ingredient updatedIngredient,
+  }) async {
+    final recipe = _currentRecipe;
+    if (recipe == null || index < 0 || index >= recipe.ingredients.length) {
+      return;
+    }
+    final nextIngredients = List<Ingredient>.from(recipe.ingredients);
+    nextIngredients[index] = updatedIngredient;
+    final updatedRecipe = recipe.copyWith(ingredients: nextIngredients);
+    _currentRecipe = updatedRecipe;
+    notifyListeners();
+
+    if (isRecipeSaved(updatedRecipe.id)) {
+      await _supabase.saveRecipe(updatedRecipe);
+      await refreshRecipes();
+    }
+  }
+
+  // --- Meal Confirmation & Strict Atomic Stock Deduction ---
   Future<Map<String, dynamic>> confirmMealAndDeductStock({
     Recipe? recipe,
     int? servings,
@@ -489,27 +720,51 @@ class AppProvider extends ChangeNotifier {
       return {'success': false, 'message': 'No recipe selected'};
     }
 
+    // Strict client-side guard using StockCalculator (supports manual pantry mappings & unit conversion)
+    final stockStatus = StockCalculator.check(
+      recipe: targetRecipe,
+      targetServings: targetCount,
+      pantryItems: _pantryItems,
+    );
+    final unavailable = stockStatus
+        .where((s) => s.badgeType != StockBadgeType.adequate)
+        .toList();
+    if (unavailable.isNotEmpty) {
+      final names = unavailable.map((s) => s.ingredientName).join(', ');
+      return {
+        'success': false,
+        'blocked': true,
+        'message':
+            'Cannot cook yet: insufficient or missing stock for $names. Link another pantry item or add missing items to your Grocery List.',
+      };
+    }
+
+    final deductionPlan = StockCalculator.buildDeductionPlan(
+      recipe: targetRecipe,
+      targetServings: targetCount,
+      pantryItems: _pantryItems,
+    );
+    if (deductionPlan == null || deductionPlan.isEmpty) {
+      return {
+        'success': false,
+        'blocked': true,
+        'message':
+            'Cannot cook yet: combined pantry stock is not enough for all ingredients.',
+      };
+    }
+
     _setLoading(true);
     try {
-      final defaultServings =
-          targetRecipe.defaultServings > 0 ? targetRecipe.defaultServings : 2;
-      final scaleFactor = targetCount / defaultServings;
-      final deductionItems = targetRecipe.ingredients.map((ing) {
-        return {
-          'name': ing.name,
-          'amount': double.parse((ing.amount * scaleFactor).toStringAsFixed(1)),
-          'unit': ing.unit,
-        };
-      }).toList();
-
       final result = await _supabase.deductPantryStock(
         recipeTitle: targetRecipe.title,
-        recipeId: targetRecipe.id,
+        recipeId: isRecipeSaved(targetRecipe.id) ? targetRecipe.id : null,
         servings: targetCount,
-        items: deductionItems,
+        items: deductionPlan,
       );
 
-      await refreshPantry();
+      if (result['success'] == true) {
+        await refreshPantry();
+      }
       _setLoading(false);
       return result;
     } catch (e) {
