@@ -261,7 +261,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
             minimumSize: const Size.fromHeight(50),
           ),
           onPressed: () async {
-            final confirmed = await showDialog<bool>(
+            final result = await showDialog<Map<String, dynamic>>(
               context: context,
               builder: (ctx) => MealConfirmationDialog(
                 recipe: recipe,
@@ -270,8 +270,8 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
               ),
             );
 
-            if (confirmed == true && context.mounted) {
-              _showSuccessDialog(context, recipe, targetServings);
+            if (result != null && result['success'] == true && context.mounted) {
+              _showSuccessDialog(context, recipe, targetServings, result);
             }
           },
           icon: const Icon(Icons.restaurant_menu_rounded),
@@ -284,7 +284,28 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
     );
   }
 
-  void _showSuccessDialog(BuildContext context, Recipe recipe, int targetServings) {
+  void _showSuccessDialog(
+    BuildContext context,
+    Recipe recipe,
+    int targetServings,
+    Map<String, dynamic> result,
+  ) {
+    final deductedCount = (result['deducted_items_count'] as num?)?.toInt() ?? 0;
+    final notFoundCount = (result['not_found_count'] as num?)?.toInt() ?? 0;
+    final mismatchCount = (result['unit_mismatch_count'] as num?)?.toInt() ?? 0;
+    final insufficientCount = (result['insufficient_count'] as num?)?.toInt() ?? 0;
+
+    final notes = <String>[];
+    if (insufficientCount > 0) {
+      notes.add('$insufficientCount ran out (now at 0)');
+    }
+    if (notFoundCount > 0) {
+      notes.add('$notFoundCount missing (skipped)');
+    }
+    if (mismatchCount > 0) {
+      notes.add('$mismatchCount unit mismatch (check manually)');
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -311,14 +332,15 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                 color: AppTheme.primaryGreen.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: const Row(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.sync_rounded, color: AppTheme.primaryGreen, size: 20),
-                  SizedBox(width: 8),
+                  const Icon(Icons.check_circle_rounded, color: AppTheme.primaryGreen, size: 20),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Pantry stock automatically updated in real-time.',
-                      style: TextStyle(
+                      'Deducted $deductedCount ${deductedCount == 1 ? 'item' : 'items'} from your pantry.',
+                      style: const TextStyle(
                         fontSize: 12,
                         color: AppTheme.primaryGreen,
                         fontWeight: FontWeight.bold,
@@ -328,6 +350,13 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                 ],
               ),
             ),
+            if (notes.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                notes.join(' · '),
+                style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+              ),
+            ],
           ],
         ),
         actions: [

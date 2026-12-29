@@ -106,14 +106,164 @@ USING (auth.uid() = user_id)
 WITH CHECK (auth.uid() = user_id);
 
 -- ==============================================================================
--- 5. ATOMIC STORED PROCEDURE: deduct_pantry_stock
--- Finalizes cooking workflow and guarantees atomic pantry synchronization.
--- p_items is a JSONB array of objects:
--- [
---   {"name": "chicken breast", "amount": 400.0, "unit": "g"},
---   {"name": "garlic", "amount": 3.0, "unit": "cloves"}
--- ]
+-- 5. SHARED UNIT CONVERSION, NAME MATCHING & ATOMIC deduct_pantry_stock
+-- Matches StockCalculator in lib/core/services/stock_calculator.dart
 -- ==============================================================================
+CREATE OR REPLACE FUNCTION public.normalize_unit(p_unit TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_u TEXT := replace(lower(trim(COALESCE(p_unit, ''))), '.', '');
+BEGIN
+    RETURN CASE v_u
+        WHEN 'gram' THEN 'g'
+        WHEN 'grams' THEN 'g'
+        WHEN 'gm' THEN 'g'
+        WHEN 'kilogram' THEN 'kg'
+        WHEN 'kilograms' THEN 'kg'
+        WHEN 'kgs' THEN 'kg'
+        WHEN 'milligram' THEN 'mg'
+        WHEN 'milligrams' THEN 'mg'
+        WHEN 'ounce' THEN 'oz'
+        WHEN 'ounces' THEN 'oz'
+        WHEN 'pound' THEN 'lb'
+        WHEN 'pounds' THEN 'lb'
+        WHEN 'lbs' THEN 'lb'
+        WHEN 'milliliter' THEN 'ml'
+        WHEN 'milliliters' THEN 'ml'
+        WHEN 'millilitre' THEN 'ml'
+        WHEN 'millilitres' THEN 'ml'
+        WHEN 'liter' THEN 'l'
+        WHEN 'liters' THEN 'l'
+        WHEN 'litre' THEN 'l'
+        WHEN 'litres' THEN 'l'
+        WHEN 'ltr' THEN 'l'
+        WHEN 'teaspoon' THEN 'tsp'
+        WHEN 'teaspoons' THEN 'tsp'
+        WHEN 'tsps' THEN 'tsp'
+        WHEN 'tablespoon' THEN 'tbsp'
+        WHEN 'tablespoons' THEN 'tbsp'
+        WHEN 'tbsps' THEN 'tbsp'
+        WHEN 'cups' THEN 'cup'
+        WHEN 'pc' THEN 'pcs'
+        WHEN 'piece' THEN 'pcs'
+        WHEN 'pieces' THEN 'pcs'
+        WHEN 'unit' THEN 'pcs'
+        WHEN 'units' THEN 'pcs'
+        WHEN 'clove' THEN 'cloves'
+        ELSE v_u
+    END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.convert_unit(
+    p_amount NUMERIC,
+    p_from_unit TEXT,
+    p_to_unit TEXT
+)
+RETURNS NUMERIC
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_from TEXT := public.normalize_unit(p_from_unit);
+    v_to TEXT := public.normalize_unit(p_to_unit);
+    v_from_factor NUMERIC;
+    v_to_factor NUMERIC;
+BEGIN
+    IF v_from = v_to THEN
+        RETURN p_amount;
+    END IF;
+
+    -- Mass -> base unit (g)
+    v_from_factor := CASE v_from
+        WHEN 'mg' THEN 0.001
+        WHEN 'g'  THEN 1.0
+        WHEN 'kg' THEN 1000.0
+        WHEN 'oz' THEN 28.3495
+        WHEN 'lb' THEN 453.592
+        ELSE NULL
+    END;
+    v_to_factor := CASE v_to
+        WHEN 'mg' THEN 0.001
+        WHEN 'g'  THEN 1.0
+        WHEN 'kg' THEN 1000.0
+        WHEN 'oz' THEN 28.3495
+        WHEN 'lb' THEN 453.592
+        ELSE NULL
+    END;
+    IF v_from_factor IS NOT NULL AND v_to_factor IS NOT NULL THEN
+        RETURN (p_amount * v_from_factor) / v_to_factor;
+    END IF;
+
+    -- Volume -> base unit (ml)
+    v_from_factor := CASE v_from
+        WHEN 'ml'   THEN 1.0
+        WHEN 'l'    THEN 1000.0
+        WHEN 'tsp'  THEN 5.0
+        WHEN 'tbsp' THEN 15.0
+        WHEN 'cup'  THEN 240.0
+        ELSE NULL
+    END;
+    v_to_factor := CASE v_to
+        WHEN 'ml'   THEN 1.0
+        WHEN 'l'    THEN 1000.0
+        WHEN 'tsp'  THEN 5.0
+        WHEN 'tbsp' THEN 15.0
+        WHEN 'cup'  THEN 240.0
+        ELSE NULL
+    END;
+    IF v_from_factor IS NOT NULL AND v_to_factor IS NOT NULL THEN
+        RETURN (p_amount * v_from_factor) / v_to_factor;
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ingredient_name_tokens(p_name TEXT)
+RETURNS TEXT[]
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_cleaned TEXT;
+    v_raw TEXT[];
+    v_word TEXT;
+    v_tokens TEXT[] := ARRAY[]::TEXT[];
+BEGIN
+    v_cleaned := trim(regexp_replace(lower(COALESCE(p_name, '')), '[^a-z0-9]+', ' ', 'g'));
+    IF v_cleaned = '' THEN
+        RETURN v_tokens;
+    END IF;
+
+    v_raw := regexp_split_to_array(v_cleaned, '\s+');
+    FOREACH v_word IN ARRAY v_raw LOOP
+        IF length(v_word) > 3 AND right(v_word, 3) = 'ies' THEN
+            v_word := left(v_word, length(v_word) - 3) || 'y';
+        ELSIF length(v_word) > 3 AND right(v_word, 3) = 'oes' THEN
+            v_word := left(v_word, length(v_word) - 2);
+        ELSIF length(v_word) > 2 AND right(v_word, 1) = 's' AND right(v_word, 2) <> 'ss' THEN
+            v_word := left(v_word, length(v_word) - 1);
+        END IF;
+
+        IF v_word <> '' AND NOT (v_word = ANY(v_tokens)) THEN
+            v_tokens := array_append(v_tokens, v_word);
+        END IF;
+    END LOOP;
+
+    RETURN v_tokens;
+END;
+$$;
+
+-- Atomic meal confirmation & stock deduction RPC:
+-- - Rejects signed-out calls (auth.uid() IS NULL) and user ID mismatches
+-- - Locks matching pantry rows FOR UPDATE in deterministic id order
+-- - Converts units before subtracting (e.g. 400 g from 2 kg -> 1.6 kg)
+-- - Uses whole-word singularized token matching (exact matches win over subsets)
+-- - Supports shared household pantry items
 CREATE OR REPLACE FUNCTION public.deduct_pantry_stock(
     p_user_id UUID,
     p_recipe_id UUID,
@@ -124,64 +274,183 @@ CREATE OR REPLACE FUNCTION public.deduct_pantry_stock(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     item RECORD;
     v_item_name TEXT;
-    v_norm_name TEXT;
+    v_ing_tokens TEXT[];
     v_deduct_amount NUMERIC;
     v_unit TEXT;
+    v_household_id UUID;
+    v_has_exact BOOLEAN;
     v_pantry_rec RECORD;
-    v_deducted_count INT := 0;
-    v_results JSONB := '[]'::jsonb;
+    v_found_any BOOLEAN;
+    v_any_convertible BOOLEAN;
+    v_remaining_in_recipe_unit NUMERIC;
+    v_avail_in_recipe_unit NUMERIC;
+    v_take_in_recipe_unit NUMERIC;
+    v_take_in_pantry_unit NUMERIC;
     v_new_qty NUMERIC;
+    v_deducted_count INT := 0;
+    v_not_found_count INT := 0;
+    v_unit_mismatch_count INT := 0;
+    v_insufficient_count INT := 0;
+    v_results JSONB := '[]'::jsonb;
+    v_first_mismatch_unit TEXT;
+    v_first_mismatch_qty NUMERIC;
+    v_item_deducted_any BOOLEAN;
+    v_row_start_qty NUMERIC;
 BEGIN
-    -- Verify that calling user matches p_user_id (or user is authenticated)
-    IF auth.uid() IS NOT NULL AND auth.uid() <> p_user_id THEN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Unauthorized: Authentication required';
+    END IF;
+    IF auth.uid() <> p_user_id THEN
         RAISE EXCEPTION 'Unauthorized: User ID mismatch';
     END IF;
 
-    -- Iterate over each item to deduct
-    FOR item IN SELECT * FROM jsonb_to_recordset(p_items) AS x(name TEXT, amount NUMERIC, unit TEXT)
+    SELECT household_id INTO v_household_id
+    FROM public.household_members
+    WHERE user_id = p_user_id
+    LIMIT 1;
+
+    -- Process items in deterministic name order to minimize deadlock risk
+    FOR item IN
+        SELECT name, amount, unit
+        FROM jsonb_to_recordset(COALESCE(p_items, '[]'::jsonb)) AS x(name TEXT, amount NUMERIC, unit TEXT)
+        ORDER BY lower(trim(COALESCE(x.name, '')))
     LOOP
-        v_item_name := item.name;
-        v_norm_name := lower(trim(item.name));
+        v_item_name := COALESCE(item.name, '');
+        v_ing_tokens := public.ingredient_name_tokens(v_item_name);
         v_deduct_amount := COALESCE(item.amount, 0);
-        v_unit := COALESCE(item.unit, 'pcs');
+        v_unit := public.normalize_unit(COALESCE(item.unit, 'pcs'));
 
-        -- Find matching pantry item (by exact normalized name or substring match for user)
-        SELECT * INTO v_pantry_rec
-        FROM public.pantry_items
-        WHERE user_id = p_user_id
-          AND (normalized_name = v_norm_name OR v_norm_name ILIKE '%' || normalized_name || '%' OR normalized_name ILIKE '%' || v_norm_name || '%')
-        ORDER BY (normalized_name = v_norm_name) DESC
-        LIMIT 1;
+        IF cardinality(v_ing_tokens) = 0 OR v_deduct_amount <= 0 THEN
+            CONTINUE;
+        END IF;
 
-        IF FOUND THEN
-            -- Deduct quantity, ensuring it doesn't drop below 0
-            v_new_qty := GREATEST(0, v_pantry_rec.quantity - v_deduct_amount);
+        -- Prefer exact (same token set) matches over whole-word subset matches
+        SELECT EXISTS (
+            SELECT 1
+            FROM public.pantry_items p
+            WHERE (
+                p.user_id = p_user_id
+                OR (v_household_id IS NOT NULL AND p.household_id = v_household_id)
+            )
+              AND public.ingredient_name_tokens(p.name) <@ v_ing_tokens
+              AND v_ing_tokens <@ public.ingredient_name_tokens(p.name)
+        ) INTO v_has_exact;
+
+        v_found_any := FALSE;
+        v_any_convertible := FALSE;
+        v_item_deducted_any := FALSE;
+        v_first_mismatch_unit := NULL;
+        v_first_mismatch_qty := NULL;
+        v_remaining_in_recipe_unit := v_deduct_amount;
+
+        -- Lock all matching rows in deterministic id order before updating
+        FOR v_pantry_rec IN
+            SELECT p.*
+            FROM public.pantry_items p
+            WHERE (
+                p.user_id = p_user_id
+                OR (v_household_id IS NOT NULL AND p.household_id = v_household_id)
+            )
+              AND (
+                (v_has_exact
+                    AND public.ingredient_name_tokens(p.name) <@ v_ing_tokens
+                    AND v_ing_tokens <@ public.ingredient_name_tokens(p.name))
+                OR (NOT v_has_exact
+                    AND cardinality(public.ingredient_name_tokens(p.name)) > 0
+                    AND (
+                        v_ing_tokens <@ public.ingredient_name_tokens(p.name)
+                        OR public.ingredient_name_tokens(p.name) <@ v_ing_tokens
+                    ))
+              )
+            ORDER BY p.id
+            FOR UPDATE
+        LOOP
+            v_found_any := TRUE;
+            v_row_start_qty := v_pantry_rec.quantity;
+
+            v_avail_in_recipe_unit := public.convert_unit(v_row_start_qty, v_pantry_rec.unit, v_unit);
+            IF v_avail_in_recipe_unit IS NULL THEN
+                IF v_first_mismatch_unit IS NULL THEN
+                    v_first_mismatch_unit := v_pantry_rec.unit;
+                    v_first_mismatch_qty := v_row_start_qty;
+                END IF;
+                CONTINUE;
+            END IF;
+
+            v_any_convertible := TRUE;
+
+            IF v_remaining_in_recipe_unit <= 0.0001 OR v_row_start_qty <= 0 THEN
+                CONTINUE;
+            END IF;
+
+            IF v_avail_in_recipe_unit <= v_remaining_in_recipe_unit + 0.0001 THEN
+                v_take_in_recipe_unit := v_avail_in_recipe_unit;
+                v_take_in_pantry_unit := v_row_start_qty;
+                v_new_qty := 0;
+            ELSE
+                v_take_in_recipe_unit := v_remaining_in_recipe_unit;
+                v_take_in_pantry_unit := ROUND(public.convert_unit(v_take_in_recipe_unit, v_unit, v_pantry_rec.unit), 4);
+                v_new_qty := ROUND(GREATEST(0, v_row_start_qty - v_take_in_pantry_unit), 2);
+            END IF;
 
             UPDATE public.pantry_items
             SET quantity = v_new_qty,
                 updated_at = TIMEZONE('utc', NOW())
             WHERE id = v_pantry_rec.id;
 
-            v_deducted_count := v_deducted_count + 1;
+            v_remaining_in_recipe_unit := GREATEST(0, v_remaining_in_recipe_unit - v_take_in_recipe_unit);
+            v_item_deducted_any := TRUE;
 
             v_results := v_results || jsonb_build_object(
                 'item_name', v_item_name,
                 'pantry_id', v_pantry_rec.id,
-                'previous_quantity', v_pantry_rec.quantity,
-                'deducted_amount', v_deduct_amount,
+                'previous_quantity', v_row_start_qty,
+                'deducted_amount', ROUND(v_take_in_pantry_unit, 2),
                 'remaining_quantity', v_new_qty,
                 'unit', v_pantry_rec.unit,
+                'recipe_amount', ROUND(v_take_in_recipe_unit, 2),
+                'recipe_unit', v_unit,
                 'status', 'deducted'
             );
-        ELSE
-            -- Item not in pantry
+        END LOOP;
+
+        IF NOT v_found_any THEN
+            v_not_found_count := v_not_found_count + 1;
             v_results := v_results || jsonb_build_object(
                 'item_name', v_item_name,
                 'deducted_amount', v_deduct_amount,
+                'recipe_unit', v_unit,
+                'status', 'not_found'
+            );
+        ELSIF NOT v_any_convertible THEN
+            v_unit_mismatch_count := v_unit_mismatch_count + 1;
+            v_results := v_results || jsonb_build_object(
+                'item_name', v_item_name,
+                'deducted_amount', 0,
+                'recipe_amount', v_deduct_amount,
+                'recipe_unit', v_unit,
+                'pantry_quantity', v_first_mismatch_qty,
+                'unit', v_first_mismatch_unit,
+                'status', 'unit_mismatch'
+            );
+        ELSIF v_item_deducted_any THEN
+            v_deducted_count := v_deducted_count + 1;
+            IF v_remaining_in_recipe_unit > 0.0001 THEN
+                v_insufficient_count := v_insufficient_count + 1;
+            END IF;
+        ELSE
+            -- Matched convertible row(s), but all were at 0
+            v_not_found_count := v_not_found_count + 1;
+            v_results := v_results || jsonb_build_object(
+                'item_name', v_item_name,
+                'deducted_amount', 0,
+                'recipe_amount', v_deduct_amount,
+                'recipe_unit', v_unit,
                 'status', 'not_found'
             );
         END IF;
@@ -205,14 +474,17 @@ BEGIN
     RETURN jsonb_build_object(
         'success', true,
         'deducted_items_count', v_deducted_count,
+        'not_found_count', v_not_found_count,
+        'unit_mismatch_count', v_unit_mismatch_count,
+        'insufficient_count', v_insufficient_count,
         'details', v_results
     );
 END;
 $$;
 
--- Grant execution permission
+-- Restrict execution to signed-in users only
+REVOKE ALL ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.deduct_pantry_stock(UUID, UUID, TEXT, INT, JSONB) TO anon;
 
 -- Trigger to auto-create profile on auth.users sign up
 CREATE OR REPLACE FUNCTION public.handle_new_user()

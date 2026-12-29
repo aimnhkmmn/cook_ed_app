@@ -489,6 +489,13 @@ class AppProvider extends ChangeNotifier {
       return {'success': false, 'message': 'No recipe selected'};
     }
 
+    if (!isAuthenticated) {
+      return {
+        'success': false,
+        'message': 'Please sign in before confirming a meal.',
+      };
+    }
+
     _setLoading(true);
     try {
       final defaultServings =
@@ -497,7 +504,7 @@ class AppProvider extends ChangeNotifier {
       final deductionItems = targetRecipe.ingredients.map((ing) {
         return {
           'name': ing.name,
-          'amount': double.parse((ing.amount * scaleFactor).toStringAsFixed(1)),
+          'amount': double.parse((ing.amount * scaleFactor).toStringAsFixed(2)),
           'unit': ing.unit,
         };
       }).toList();
@@ -509,7 +516,9 @@ class AppProvider extends ChangeNotifier {
         items: deductionItems,
       );
 
-      await refreshPantry();
+      if (result['success'] == true) {
+        await refreshPantry();
+      }
       _setLoading(false);
       return result;
     } catch (e) {
